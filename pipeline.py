@@ -60,38 +60,54 @@ from datetime import datetime, timedelta
 # CONFIG
 # ------------------------------------------------------------
 
-ESPP_CSV_URL = os.environ.get(
-    "ESPP_CSV_URL",
-    # placeholder — capture the real CSV-export URL from the
-    # e-nabavki Open Data module (Огласи / Склучени договори)
-    "https://e-nabavki.gov.mk/OPENDATA/contracts.csv",
-)
+ESPP_CSV_URL = os.environ.get("ESPP_CSV_URL", "").strip()
 DATA_GOV_URL = os.environ.get("DATA_GOV_URL", "")      # optional fallback
 REGISTRY_CSV = os.environ.get("REGISTRY_CSV", "")      # CR / BO export, optional
 FEED_OUT = os.environ.get("FEED_OUT", "feed.json")
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 MODEL = "claude-sonnet-4-6"
-LOOKBACK_DAYS = int(os.environ.get("LOOKBACK_DAYS", "30"))
+AI_MAX_ITEMS = int(os.environ.get("AI_MAX_ITEMS", "0"))  # 0 = deterministic summaries only
+LOOKBACK_DAYS = int(os.environ.get("LOOKBACK_DAYS", "0"))
 
 # Map ESPP CSV headers -> canonical field names.
 # Left side: canonical. Right side: candidate header substrings
 # (Macedonian headers as exported by the module; adjust on first run).
 COLUMN_MAP = {
-    "notice_id":   ["број на оглас", "broj na oglas", "notice"],
-    "authority":   ["договорен орган", "institution", "орган"],
-    "subject":     ["предмет", "subject"],
-    "value":       ["вредност", "цена", "value", "amount"],
-    "final_value": ["конечна вредност", "реализирана", "final"],
-    "contractor":  ["носител", "добитник", "економски оператор", "winner"],
-    "bidders":     ["број на понуди", "понудувачи", "bids", "bidders"],
-    "procedure":   ["вид на постапка", "postapka", "procedure"],
-    "published":   ["датум на објав", "published"],
-    "deadline":    ["краен рок", "рок за поднесување", "deadline"],
-    "awarded":     ["датум на склучување", "датум на договор", "awarded", "contract date"],
-    "cpv":         ["цпв", "cpv"],
-    "municipality":["општина", "место", "municipality", "город"],
-    "url":         ["линк", "url", "врска"],
+    # Exact English headers from the supplied ESPP export, followed by
+    # Macedonian/English variants found in other export versions.
+    "notice_id": ["processnumber", "број на постапка", "број на оглас", "broj na oglas", "notice"],
+    "authority": ["contractinginstitutionname", "договорен орган", "institution", "орган"],
+    "subject": ["subject", "предмет"],
+    "procurement_name": ["procurementname", "назив на набавка"],
+    "estimated_value": ["estimatedprice", "проценета вредност", "estimated value"],
+    "price_without_vat": ["contractpricewithoutvat", "contract price without vat", "вредност без ддв"],
+    "contract_price": ["contractprice", "договорена вредност", "contract value", "вредност на договор"],
+    "highest_offer": ["highestoffervalue", "highest offer"],
+    "lowest_offer": ["lowestoffervalue", "lowest offer"],
+    "final_value": ["конечна вредност", "реализирана", "final value"],
+    "contractor": ["vendorname", "носител", "добитник", "економски оператор", "winner", "contractor"],
+    "vendor_address": ["vendoraddress"],
+    "vendor_city": ["vendorcity"],
+    "vendor_state": ["vendorstate"],
+    "beneficial_owners": ["beneficialowners", "вистински сопственици"],
+    "bidders": ["numberofoffers", "број на понуди", "понудувачи", "bids", "bidders"],
+    "procedure": ["procedurename", "вид на постапка", "postapka", "procedure"],
+    "published": ["датум на објав", "published"],
+    "deadline": ["краен рок", "рок за поднесување", "deadline"],
+    "contract_date": ["contractdate", "датум на склучување", "датум на договор", "contract date", "awarded"],
+    "contract_number": ["contractnumber", "број на договор", "contract no"],
+    "agreement_start": ["agreementstartdate", "датум на почеток"],
+    "agreement_end": ["agreementenddate", "датум на завршување"],
+    "duration": ["agreeementdurationmonthsdays", "agreementduration", "duration"],
+    "cpv": ["цпв", "cpv"],
+    "municipality": ["општина", "место", "municipality", "город", "cicity"],
+    "url": ["линк", "url", "врска"],
+    "termination": ["contracttermination"],
+    "group_procurement": ["groupprocurement"],
+    "group_bid": ["groupbid"],
+    "vat": ["vat"],
+    "dispatch_date": ["dateofdispatchbjn"],
 }
 
 # risk weights per indicator (sum capped at 100)
@@ -124,32 +140,65 @@ def http_get(url: str) -> bytes:
 
 
 def normalize_headers(fieldnames):
-    """Resolve real CSV headers to canonical names via COLUMN_MAP."""
+    """Resolve exact headers first, then fall back to substring aliases."""
+    def clean(value):
+        return re.sub(r"[^a-z0-9]", "", (value or "").lower())
+    headers = list(fieldnames or [])
+    cleaned = {h: clean(h) for h in headers}
     resolved = {}
     for canon, candidates in COLUMN_MAP.items():
-        for h in fieldnames or []:
-            hl = h.strip().lower()
-            if any(c in hl for c in candidates):
-                resolved[canon] = h
+        aliases = [clean(c) for c in candidates]
+        for alias in aliases:
+            match = next((h for h in headers if cleaned[h] == alias), None)
+            if match:
+                resolved[canon] = match
                 break
+        if canon not in resolved:
+            for alias in aliases:
+                match = next((h for h in headers if alias and alias in cleaned[h]), None)
+                if match:
+                    resolved[canon] = match
+                    break
     return resolved
 
 
 def parse_number(s):
+    """Parse common Macedonian/European and invariant numeric formats."""
     if s is None:
         return None
-    s = re.sub(r"[^\d,\.]", "", str(s))
-    s = s.replace(".", "").replace(",", ".") if s.count(",") == 1 else s.replace(",", "")
+    raw = str(s).replace("\\xa0", " ").strip()
+    if not raw or raw.lower() in {"null", "none", "n/a", "-", "\\x00"}:
+        return None
+    raw = re.sub(r"[^0-9,.-]", "", raw)
+    if not raw or raw in {"-", ".", ","}:
+        return None
+    # If both separators exist, the last separator is treated as decimal.
+    if "," in raw and "." in raw:
+        if raw.rfind(",") > raw.rfind("."):
+            raw = raw.replace(".", "").replace(",", ".")
+        else:
+            raw = raw.replace(",", "")
+    elif "," in raw:
+        tail = raw.rsplit(",", 1)[-1]
+        raw = raw.replace(",", ".") if len(tail) in (1, 2) else raw.replace(",", "")
     try:
-        return float(s)
+        return float(raw)
     except ValueError:
         return None
 
 
 def parse_date(s):
-    for fmt in ("%d.%m.%Y", "%Y-%m-%d", "%d/%m/%Y", "%d.%m.%Y %H:%M"):
+    if s is None:
+        return None
+    value = str(s).replace("\\x00", "").strip()
+    if not value or value.lower() in {"null", "none", "n/a", "-"}:
+        return None
+    value = value[:25]
+    for fmt in ("%Y-%m-%d", "%Y-%m-%d %H:%M:%S", "%d.%m.%Y",
+                "%d.%m.%Y %H:%M", "%d/%m/%Y", "%m/%d/%Y",
+                "%Y/%m/%d", "%d-%m-%Y"):
         try:
-            return datetime.strptime(str(s).strip()[:16], fmt)
+            return datetime.strptime(value, fmt)
         except (ValueError, TypeError):
             continue
     return None
@@ -168,13 +217,9 @@ def decode_csv(raw: bytes) -> str:
     text = text.replace("\x00", "")
     head = text.lstrip()[:500].lower()
     if head.startswith("<!doctype") or head.startswith("<html") or "<html" in head:
-        sys.exit(
-            "[extract] The data address returned a WEBPAGE, not a CSV file.\n"
-            "The captured download link is temporary or protected.\n"
-            "FIX: switch to Plan B in the deployment guide — download the CSV\n"
-            "manually from 'Склучени договори', upload it to the data/ folder\n"
-            "of your repository, and set ESPP_CSV_URL to the raw.githubusercontent\n"
-            "address of that file."
+        raise ValueError(
+            "The configured data address returned HTML instead of CSV; "
+            "the pipeline will try the bundled CSV fallback."
         )
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
@@ -189,64 +234,107 @@ def sniff_delimiter(text: str) -> str:
 
 
 def fetch_contracts():
-    """Pull recent contracts from ESPP open data (CSV)."""
+    """Load ESPP CSV, preferring configured URL and then bundled CSV."""
     raw = None
-    for url in [ESPP_CSV_URL, DATA_GOV_URL]:
+    candidates = [ESPP_CSV_URL, DATA_GOV_URL]
+    for url in candidates:
         if not url:
             continue
         try:
             raw = http_get(url)
+            text = decode_csv(raw)
+            print(f"[extract] loaded remote source: {url}")
             break
         except Exception as e:
+            raw = None
+            text = None
             print(f"[extract] {url} failed: {e}", file=sys.stderr)
-    if raw is None:
-        sys.exit("[extract] no data source reachable — aborting run")
 
-    text = decode_csv(raw)
+    if raw is None:
+        local_csv = os.path.join(os.path.dirname(__file__), "data", "Contracts.csv")
+        if os.path.isfile(local_csv):
+            raw = open(local_csv, "rb").read()
+            try:
+                text = decode_csv(raw)
+                print(f"[extract] using bundled source: {local_csv}")
+            except Exception as e:
+                sys.exit(f"[extract] bundled CSV is invalid: {e}")
+    if text is None:
+        sys.exit("[extract] no valid data source reachable and data/Contracts.csv is missing")
+
     delim = sniff_delimiter(text)
     reader = csv.DictReader(io.StringIO(text), delimiter=delim)
     print(f"[extract] delimiter: '{delim}' · columns found: {reader.fieldnames}")
     cols = normalize_headers(reader.fieldnames)
-    if not cols:
-        sys.exit(
-            "[extract] none of the CSV columns matched COLUMN_MAP.\n"
-            "Copy the 'columns found' line above and adjust COLUMN_MAP "
-            "in pipeline.py so the words match your real headers."
-        )
-    cutoff = datetime.now() - timedelta(days=LOOKBACK_DAYS)
+    required = {"notice_id", "authority", "subject", "contractor"}
+    missing = required - set(cols)
+    if missing:
+        sys.exit("[extract] missing essential columns: " + ", ".join(sorted(missing)))
 
-    rows = []
-    bad = 0
-    while True:
+    cutoff = datetime.now() - timedelta(days=LOOKBACK_DAYS) if LOOKBACK_DAYS > 0 else None
+    rows, bad = [], 0
+    for r in reader:
         try:
-            r = next(reader)
-        except StopIteration:
-            break
-        except csv.Error:
+            g = lambda k: (r.get(cols.get(k, "")) or "").replace("\\x00", "").strip()
+            contract_date = parse_date(g("contract_date"))
+            start_date = parse_date(g("agreement_start"))
+            end_date = parse_date(g("agreement_end"))
+            dispatch_date = parse_date(g("dispatch_date"))
+            if cutoff and contract_date and contract_date < cutoff:
+                continue
+
+            contract_price = parse_number(g("contract_price"))
+            price_without_vat = parse_number(g("price_without_vat"))
+            estimated = parse_number(g("estimated_value"))
+            # Prefer signed total contract price; do not substitute an offer
+            # maximum or an estimated amount without retaining its own field.
+            display_value = contract_price if contract_price is not None else price_without_vat
+            if display_value is None:
+                display_value = estimated or 0
+            offers = parse_number(g("bidders"))
+            record_id = g("notice_id") or g("contract_number") or f"ESPP-ROW-{len(rows)+1:06d}"
+            rows.append({
+                "id": record_id,
+                "notice_id": g("notice_id"),
+                "contract_number": g("contract_number"),
+                "authority": g("authority"),
+                "municipality": g("municipality") or g("authority"),
+                "subject": g("subject") or g("procurement_name"),
+                "procurement_name": g("procurement_name"),
+                "value": display_value,
+                "estimated_value": estimated,
+                "price_without_vat": price_without_vat,
+                "contract_price": contract_price,
+                "final_value": parse_number(g("final_value")),
+                "vat": g("vat"),
+                "highest_offer": parse_number(g("highest_offer")),
+                "lowest_offer": parse_number(g("lowest_offer")),
+                "contractor": g("contractor"),
+                "vendor_address": g("vendor_address"),
+                "vendor_city": g("vendor_city"),
+                "vendor_state": g("vendor_state"),
+                "beneficial_owners": g("beneficial_owners"),
+                "bidders": int(offers) if offers is not None and offers >= 0 else None,
+                "procedure": g("procedure"),
+                "published": parse_date(g("published")),
+                "dispatch_date": dispatch_date,
+                "deadline": parse_date(g("deadline")),
+                "awarded": contract_date,
+                "contract_date": contract_date,
+                "agreement_start": start_date,
+                "agreement_end": end_date,
+                "duration": g("duration"),
+                "cpv": (g("cpv") or "")[:8],
+                "url": g("url"),
+                "termination": g("termination"),
+                "group_procurement": g("group_procurement"),
+                "group_bid": g("group_bid"),
+            })
+        except Exception as e:
             bad += 1
-            continue
-        g = lambda k: (r.get(cols.get(k, "")) or "").strip()
-        awarded = parse_date(g("awarded"))
-        if awarded and awarded < cutoff:
-            continue
-        rows.append({
-            "id": g("notice_id") or f"ЕСЈН-{len(rows):05d}",
-            "authority": g("authority"),
-            "municipality": g("municipality") or g("authority"),
-            "subject": g("subject"),
-            "value": parse_number(g("value")) or 0,
-            "final_value": parse_number(g("final_value")),
-            "contractor": g("contractor"),
-            "bidders": int(parse_number(g("bidders")) or 0),
-            "procedure": g("procedure"),
-            "published": parse_date(g("published")),
-            "deadline": parse_date(g("deadline")),
-            "awarded": awarded,
-            "cpv": (g("cpv") or "")[:8],
-            "url": g("url"),
-        })
-    print(f"[extract] {len(rows)} contracts in window"
-          + (f" · {bad} malformed lines skipped" if bad else ""))
+            print(f"[extract] skipped malformed row: {e}", file=sys.stderr)
+    print(f"[extract] {len(rows)} contracts loaded" +
+          (f" · {bad} malformed rows skipped" if bad else ""))
     return rows
 
 
@@ -300,65 +388,100 @@ def category_medians(rows):
 
 
 def winner_history(rows):
-    """wins per (authority, contractor) — proxy for repeat-winner."""
-    h = {}
-    for r in rows:
-        key = (r["authority"], r["contractor"])
-        h[key] = h.get(key, 0) + 1
-    return h
+    """Count vendor wins across the latest 10 distinct procurement processes.
+
+    The export can contain multiple rows/lots for one ProcessNumber. Those
+    rows must not inflate a vendor's repeat-win count.
+    """
+    by_authority = {}
+    for row in rows:
+        vendor = (row.get("contractor") or "").strip().casefold()
+        tender_id = (row.get("notice_id") or row.get("contract_number") or "").strip()
+        if not vendor or not tender_id:
+            continue
+        authority = row.get("authority", "")
+        by_authority.setdefault(authority, {}).setdefault(tender_id, {
+            "date": row.get("contract_date") or datetime.min,
+            "vendors": set(),
+            "rows": [],
+        })
+        tender = by_authority[authority][tender_id]
+        tender["vendors"].add(vendor)
+        tender["rows"].append(row)
+
+    counts = {}
+    for authority, tender_map in by_authority.items():
+        tenders = sorted(tender_map.values(), key=lambda x: x["date"])
+        for i, tender in enumerate(tenders):
+            recent = tenders[max(0, i - 9):i + 1]
+            for row in tender["rows"]:
+                vendor = (row.get("contractor") or "").strip().casefold()
+                counts[id(row)] = sum(1 for item in recent if vendor in item["vendors"])
+    return counts
 
 
 def detect_flags(row, medians, history, registry):
     flags = []
-
-    if row["bidders"] == 1:
+    if row.get("bidders") is not None and row["bidders"] == 1:
         flags.append({"id": "single_bidder"})
 
-    proc = row["procedure"].lower()
-    if "преговар" in proc or "negoti" in proc:
+    proc = (row.get("procedure") or "").lower()
+    # A negotiated procedure alone is not proof that no notice was published.
+    no_notice_terms = ("без објавување", "без објавен", "without publication",
+                       "without a notice", "no publication")
+    if any(term in proc for term in no_notice_terms):
         flags.append({"id": "negotiated_no_pub"})
 
-    if row["published"] and row["deadline"]:
+    if row.get("published") and row.get("deadline"):
         days = (row["deadline"] - row["published"]).days
         if 0 < days < SHORT_AD_DAYS:
             flags.append({"id": "short_ad", "p": days})
 
-    med = medians.get(row["cpv"][:4])
-    if med and row["value"] > med:
+    med = medians.get((row.get("cpv") or "")[:4])
+    if med and row.get("value", 0) > med:
         delta = round((row["value"] - med) / med * 100)
         if delta >= PRICE_DELTA_FLAG:
             flags.append({"id": "price_above", "p": delta})
 
-    if row["final_value"] and row["value"] and row["final_value"] > row["value"]:
-        inc = round((row["final_value"] - row["value"]) / row["value"] * 100)
+    base = row.get("contract_price") or row.get("price_without_vat") or row.get("value")
+    final = row.get("final_value")
+    if final is not None and base and final > base:
+        inc = round((final - base) / base * 100)
         if inc >= 10:
             flags.append({"id": "annex_increase", "p": inc})
 
-    wins = history.get((row["authority"], row["contractor"]), 0)
-    if wins >= REPEAT_WINNER_MIN:
-        flags.append({"id": "repeat_winner", "p": min(wins, 10)})
+    vendor = (row.get("contractor") or "").strip()
+    wins = history.get(id(row), 0) if vendor else 0
+    if vendor and wins >= REPEAT_WINNER_MIN:
+        flags.append({"id": "repeat_winner", "p": wins})
 
-    reg = registry.get(row["contractor"].strip().lower())
-    if reg and reg["registered"] and row["awarded"]:
-        weeks = (row["awarded"] - reg["registered"]).days // 7
+    reg = registry.get(vendor.casefold()) if vendor else None
+    if reg and reg["registered"] and row.get("contract_date"):
+        weeks = (row["contract_date"] - reg["registered"]).days // 7
         if 0 <= weeks < NEW_COMPANY_WEEKS:
             flags.append({"id": "new_company", "p": weeks})
-    # same_owner requires per-tender bidder lists + BO data:
-    # when the BO-in-procurement dataset is wired in, compare
-    # founders/owner/address across bidders of the same notice
-    # and append {"id": "same_owner"} on a match.
-
     return flags
 
 
 def risk_score(flags):
+    """Transparent additive indicator score; never a probability of wrongdoing."""
     score = 0
-    for f in flags:
-        w = WEIGHTS.get(f["id"], 10)
-        if f["id"] in ("price_above", "annex_increase"):
-            w = min(w + max(0, (f.get("p", 0) - 20)) // 5, w + 10)
-        score += w
-    return min(score, 100) if flags else max(5, min(score, 100))
+    for flag in flags:
+        weight = WEIGHTS.get(flag["id"], 0)
+        if flag["id"] in ("price_above", "annex_increase"):
+            weight = min(weight + max(0, (flag.get("p", 0) - 20)) // 5, weight + 10)
+        flag["points"] = weight
+        score += weight
+    return min(score, 100)
+
+
+def evidence_coverage(row):
+    """Share of key evidence fields present; separate from the risk score."""
+    keys = ("contract_number", "contract_date", "agreement_start",
+            "agreement_end", "contractor", "bidders", "contract_price",
+            "procedure", "subject")
+    present = sum(1 for key in keys if row.get(key) not in (None, "", 0))
+    return round(100 * present / len(keys))
 
 
 # ------------------------------------------------------------
@@ -432,39 +555,80 @@ def main():
     history = winner_history(rows)
 
     feed = []
-    for row in rows:
+    seen_ids = {}
+    for index, row in enumerate(rows):
         flags = detect_flags(row, medians, history, registry)
+        base_id = row["id"] or f"ESPP-ROW-{index + 1:06d}"
+        seen_ids[base_id] = seen_ids.get(base_id, 0) + 1
+        unique_id = base_id if seen_ids[base_id] == 1 else f"{base_id}#{seen_ids[base_id]}"
         item = {
-            "id": row["id"],
+            "id": unique_id,
+            "notice_id": row["notice_id"],
+            "contract_number": row["contract_number"],
             "authority": row["authority"],
-            "value": int(row["value"]),
+            "value": int(round(row["value"] or 0)),
+            "estimated_value": row["estimated_value"],
+            "price_without_vat": row["price_without_vat"],
+            "contract_price": row["contract_price"],
+            "final_value": row["final_value"],
+            "vat": row["vat"],
+            "highest_offer": row["highest_offer"],
+            "lowest_offer": row["lowest_offer"],
             "contractor": row["contractor"],
+            "vendor_address": row["vendor_address"],
+            "vendor_city": row["vendor_city"],
+            "vendor_state": row["vendor_state"],
+            "beneficial_owners": row["beneficial_owners"],
             "bidders": row["bidders"],
-            "procedure": "neg" if any(f["id"] == "negotiated_no_pub" for f in flags) else "open",
+            "procedure": ("neg" if ("прегов" in row["procedure"].lower() or "negoti" in row["procedure"].lower())
+                          else "open" if row["procedure"] else "unknown"),
+            "procedure_name": row["procedure"],
             "published": row["published"].strftime("%d.%m.%Y") if row["published"] else "",
-            "awarded": row["awarded"].strftime("%d.%m.%Y") if row["awarded"] else "",
+            "dispatch_date": row["dispatch_date"].strftime("%d.%m.%Y") if row["dispatch_date"] else "",
+            "awarded": row["contract_date"].strftime("%d.%m.%Y") if row["contract_date"] else "",
+            "contract_date": row["contract_date"].strftime("%d.%m.%Y") if row["contract_date"] else "",
+            "agreement_start": row["agreement_start"].strftime("%d.%m.%Y") if row["agreement_start"] else "",
+            "agreement_end": row["agreement_end"].strftime("%d.%m.%Y") if row["agreement_end"] else "",
+            "duration": row["duration"],
+            "termination": row["termination"],
+            "group_procurement": row["group_procurement"],
+            "group_bid": row["group_bid"],
             "flags": flags,
             "risk": risk_score(flags),
+            "evidence_coverage": evidence_coverage(row),
             "source_url": row["url"],
+            "subject": row["subject"],
+            "muni": row["municipality"],
         }
-        try:
-            pkg = ai_package({**item, "raw_subject": row["subject"],
-                              "municipality": row["municipality"]})
-            item["subject"] = pkg["subject"]
-            item["summary"] = pkg["summary"]
-        except Exception as e:
-            print(f"[explain] AI failed for {item['id']}: {e}", file=sys.stderr)
-            item["subject"] = {"mk": row["subject"], "sq": row["subject"],
-                               "en": row["subject"]}
-        item["muni"] = {"mk": row["municipality"], "sq": row["municipality"],
-                        "en": row["municipality"]}
+
+        # AI enrichment is opt-in and capped: a daily 16k-row feed must not
+        # trigger thousands of paid API calls. Without AI, the UI uses its
+        # deterministic, properly localized template instead of labeling
+        # a Macedonian fallback as an AI-generated trilingual summary.
+        if ANTHROPIC_API_KEY and index < AI_MAX_ITEMS:
+            try:
+                pkg = ai_package({**item, "raw_subject": row["subject"],
+                                  "municipality": row["municipality"]})
+                if isinstance(pkg.get("subject"), dict) and isinstance(pkg.get("summary"), dict):
+                    item["subject"] = pkg["subject"]
+                    item["summary"] = pkg["summary"]
+            except Exception as e:
+                print(f"[explain] AI failed for {item['id']}: {e}", file=sys.stderr)
+
+        # Keep the static feed compact: omit unavailable optional values.
+        item = {key: value for key, value in item.items()
+                if value is not None and value != ""}
         feed.append(item)
 
-    feed.sort(key=lambda x: -x["risk"])
-    with open(FEED_OUT, "w", encoding="utf-8") as f:
-        json.dump(feed, f, ensure_ascii=False, indent=1)
+    feed.sort(key=lambda x: (-x["risk"], x["id"]))
+    os.makedirs(os.path.dirname(os.path.abspath(FEED_OUT)), exist_ok=True)
+    temp_out = FEED_OUT + ".tmp"
+    with open(temp_out, "w", encoding="utf-8") as f:
+        json.dump(feed, f, ensure_ascii=False, separators=(",", ":"))
+    os.replace(temp_out, FEED_OUT)
     print(f"[publish] {len(feed)} items → {FEED_OUT} "
-          f"({sum(1 for i in feed if i['risk'] >= 70)} high-risk)")
+          f"({sum(1 for i in feed if i['risk'] >= 70)} high-risk; "
+          f"mean evidence coverage {round(statistics.mean(i['evidence_coverage'] for i in feed)) if feed else 0}%)")
 
 
 if __name__ == "__main__":

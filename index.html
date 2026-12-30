@@ -122,9 +122,12 @@ const T = {
   liveTag:"ЖИВО",demoTag:"ДЕМО",tabs:{feed:"Тендери",rank:"Ранг"},allMunis:"Сите општини",
   risk:"РИЗИК",indicators:"Индикатори на ризик",noInd:"Нема регистрирани индикатори на ризик за овој договор.",
   facts:"Податоци од договорот",value:"Вредност",contractor:"Добитник",bidders:"Понудувачи",
-  procedure:"Постапка",published:"Објавен",awarded:"Доделен",procOpen:"Отворена постапка",
-  procNeg:"Преговарање без оглас",sources:"Извори",srcNotice:"Оглас / известување во ЕСЈН",
-  riskNote:"Ова се индикатори на ризик, а не доказ за прекршок. Секое тврдење е проверливо во изворните документи.",
+   contractNo:"Број на договор",contractDate:"Датум на договор",dispatchDate:"Датум на испраќање",startDate:"Почеток",endDate:"Истек",
+   estimated:"Проценета вредност",withoutVat:"Вредност без ДДВ",procedureName:"Вид на постапка",
+   owners:"Вистински сопственици",coverage:"Покриеност на податоците",points:"поени",vendorAddress:"Адреса на добитник",
+  procedure:"Постапка",published:"Објавен",awarded:"Доделен",procOpen:"Отворена постапка",procUnknown:"Не е наведено",
+  procNeg:"Преговарачка постапка",sources:"Извори",srcNotice:"Оглас / известување во ЕСЈН",
+  riskNote:"Ова се индикатори на ризик, а не доказ за прекршок. Ниска покриеност значи дека има ограничени податоци, а не дека ризикот е низок.",
   copy:"Копирај досие за новинари",copied:"✓ Досието е копирано",back:"← Назад кон тендерите",
   rankTitle:"Општини по просечен ризик",rankSub:"Просечна оценка на договорите по институција",
   flagged:"договори",denars:"ден.",aiLbl:"✦ АИ анализа · генерирана од изворните податоци",
@@ -147,9 +150,12 @@ const T = {
   liveTag:"LIVE",demoTag:"DEMO",tabs:{feed:"Tenderët",rank:"Renditja"},allMunis:"Të gjitha komunat",
   risk:"RREZIKU",indicators:"Treguesit e rrezikut",noInd:"Nuk ka tregues rreziku të regjistruar për këtë kontratë.",
   facts:"Të dhënat e kontratës",value:"Vlera",contractor:"Fituesi",bidders:"Ofertuesit",
-  procedure:"Procedura",published:"Shpallur",awarded:"Dhënë",procOpen:"Procedurë e hapur",
-  procNeg:"Negocim pa shpallje",sources:"Burimet",srcNotice:"Shpallja / njoftimi në SEPP",
-  riskNote:"Këta janë tregues rreziku, jo provë e shkeljes. Çdo pohim mund të verifikohet në dokumentet burimore.",
+   contractNo:"Numri i kontratës",contractDate:"Data e kontratës",dispatchDate:"Data e dërgimit",startDate:"Fillimi",endDate:"Skadimi",
+   estimated:"Vlera e parashikuar",withoutVat:"Vlera pa TVSH",procedureName:"Lloji i procedurës",
+   owners:"Pronarët përfitues",coverage:"Plotësia e të dhënave",points:"pikë",vendorAddress:"Adresa e fituesit",
+  procedure:"Procedura",published:"Shpallur",awarded:"Dhënë",procOpen:"Procedurë e hapur",procUnknown:"Nuk është specifikuar",
+  procNeg:"Procedurë me negocim",sources:"Burimet",srcNotice:"Shpallja / njoftimi në SEPP",
+  riskNote:"Këta janë tregues rreziku, jo provë shkeljeje. Plotësia e ulët nënkupton të dhëna të kufizuara, jo rrezik të ulët.",
   copy:"Kopjo dosjen për gazetarë",copied:"✓ Dosja u kopjua",back:"← Kthehu te tenderët",
   rankTitle:"Komunat sipas rrezikut mesatar",rankSub:"Vlerësimi mesatar i kontratave sipas institucionit",
   flagged:"kontrata",denars:"den.",aiLbl:"✦ Analizë AI · e gjeneruar nga të dhënat burimore",
@@ -172,9 +178,12 @@ const T = {
   liveTag:"LIVE",demoTag:"DEMO",tabs:{feed:"Tenders",rank:"Ranking"},allMunis:"All municipalities",
   risk:"RISK",indicators:"Risk indicators",noInd:"No risk indicators recorded for this contract.",
   facts:"Contract facts",value:"Value",contractor:"Winner",bidders:"Bidders",
-  procedure:"Procedure",published:"Published",awarded:"Awarded",procOpen:"Open procedure",
-  procNeg:"Negotiation without notice",sources:"Sources",srcNotice:"Notice in the ESPP",
-  riskNote:"These are risk indicators, not proof of wrongdoing. Every claim is checkable in the source documents.",
+   contractNo:"Contract number",contractDate:"Contract date",dispatchDate:"Dispatch date",startDate:"Agreement start",endDate:"Agreement end",
+   estimated:"Estimated value",withoutVat:"Value excluding VAT",procedureName:"Procedure type",
+   owners:"Beneficial owners",coverage:"Data coverage",points:"points",vendorAddress:"Winner address",
+  procedure:"Procedure",published:"Published",awarded:"Awarded",procOpen:"Open procedure",procUnknown:"Not specified",
+  procNeg:"Negotiated procedure",sources:"Sources",srcNotice:"Notice in the ESPP",
+  riskNote:"These are risk indicators, not proof of wrongdoing. Low data coverage means evidence is limited, not that risk is low.",
   copy:"Copy journalist dossier",copied:"✓ Dossier copied",back:"← Back to tenders",
   rankTitle:"Municipalities by average risk",rankSub:"Average contract score per institution",
   flagged:"contracts",denars:"MKD",aiLbl:"✦ AI analysis · generated from the source data",
@@ -226,8 +235,8 @@ const esc = s => String(s==null?"":s).replace(/[&<>"']/g,
   c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmt = n => String(Math.round(n||0)).replace(/\B(?=(\d{3})+(?!\d))/g,".");
 const rc = r => r>=70?"var(--stamp)":r>=40?"var(--amber)":"var(--green)";
-const muniOf = (c,l) => (c.muni&&(c.muni[l]||c.muni.mk||c.muni.en)) || c.authority || "—";
-const subjOf = (c,l) => (c.subject&&(c.subject[l]||c.subject.mk||c.subject.en)) || "";
+const muniOf = (c,l) => (typeof c.muni==="string"?c.muni:(c.muni&&(c.muni[l]||c.muni.mk||c.muni.en))) || c.authority || "—";
+const subjOf = (c,l) => (typeof c.subject==="string"?c.subject:(c.subject&&(c.subject[l]||c.subject.mk||c.subject.en))) || "";
 const summOf = (c,l) => c.summary&&(c.summary[l]||c.summary.mk||c.summary.en);
 const tmpl = (c,l) => {
   const t=T[l];
@@ -279,9 +288,16 @@ function renderFeed(){
 function renderCase(){
   const c=S.data[S.open], t=T[S.lang], l=S.lang;
   const ai=summOf(c,l);
-  const rows=[[t.value,`${fmt(c.value)} ${t.denars}`],[t.contractor,c.contractor],
-    [t.bidders,c.bidders],[t.procedure,c.procedure==="neg"?t.procNeg:t.procOpen],
-    [t.published,c.published],[t.awarded,c.awarded]];
+  const rows=[
+    [t.contractNo,c.contract_number],[t.contractDate,c.contract_date||c.awarded],[t.dispatchDate,c.dispatch_date],
+    [t.startDate,c.agreement_start],[t.endDate,c.agreement_end],
+    [t.value,`${fmt(c.value)} ${t.denars}`],[t.estimated,c.estimated_value!=null?`${fmt(c.estimated_value)} ${t.denars}`:""],
+    [t.withoutVat,c.price_without_vat!=null?`${fmt(c.price_without_vat)} ${t.denars}`:""],
+    [t.contractor,c.contractor],[t.vendorAddress,[c.vendor_address,c.vendor_city,c.vendor_state].filter(Boolean).join(", ")],
+    [t.bidders,c.bidders==null?"":c.bidders],[t.procedureName,c.procedure_name],
+    [t.published,c.published],
+    [t.owners,c.beneficial_owners],[t.coverage,c.evidence_coverage!=null?`${c.evidence_coverage}%`:""]
+  ].filter(r=>r[1]!==null&&r[1]!==undefined&&String(r[1]).trim()!=="");
   $("view").innerHTML=
     `<button class="back" onclick="closeCase()">${t.back}</button>
     <div class="panel">
@@ -294,15 +310,15 @@ function renderCase(){
       <div class="summ">${esc(ai||tmpl(c,l))}</div>
       <h3 class="sec">${t.indicators}</h3>
       ${c.flags&&c.flags.length
-        ?`<ul class="flags">${c.flags.map(f=>`<li><b>${esc(t.chip[f.id]||f.id)}</b> — ${esc(t.fl[f.id]?t.fl[f.id](f.p):"")}</li>`).join("")}</ul>`
+        ?`<ul class="flags">${c.flags.map(f=>`<li><b>${esc(t.chip[f.id]||f.id)}</b> — ${esc(t.fl[f.id]?t.fl[f.id](f.p):"")} <small>(+${Number(f.points)||0} ${t.points})</small></li>`).join("")}</ul>`
         :`<p style="font-size:13.5px;color:var(--green);margin:6px 0 16px">${t.noInd}</p>`}
       <h3 class="sec">${t.facts}</h3>
       <div class="facts">${rows.map(r=>`<div class="row"><span>${r[0]}</span><span>${esc(r[1])}</span></div>`).join("")}</div>
       <h3 class="sec">${t.sources}</h3>
       ${c.source_url
         ?`<a class="src" target="_blank" rel="noopener" href="${esc(c.source_url)}">📄 ${t.srcNotice} ↗</a>`
-        :`<span class="src">📄 ${t.srcNotice}</span>`}
-      <div class="legal">⚖️ ${t.riskNote}</div>
+        :`<span class="src">📄 ${esc(c.source_dataset||t.srcNotice)} · ${esc(c.id)}</span>`}
+      <div class="legal">⚖️ ${t.riskNote} ${c.evidence_coverage!=null?`<br><br>${esc(t.coverage)}: ${c.evidence_coverage}% — ова е комплетност на достапните полиња, не доказ за исправност.`:""}</div>
       <button class="cta ${S.copied?'done':''}" onclick="copyDossier()">${S.copied?t.copied:t.copy}</button>
     </div>`;
 }
@@ -335,28 +351,60 @@ function setTab(k){S.tab=k;S.open=null;render();}
 function setMuni(m){S.muni=m;renderFeed();}
 function openCase(i){S.open=i;S.copied=false;render();}
 function closeCase(){S.open=null;render();}
-function copyDossier(){
+async function copyDossier(){
   const c=S.data[S.open], t=T[S.lang], l=S.lang;
-  const txt=[t.dossier,"────────────────────────────",
-    `${c.id} · ${muniOf(c,l)}`, summOf(c,l)||tmpl(c,l),"",
-    `${t.value}: ${fmt(c.value)} ${t.denars}`,`${t.contractor}: ${c.contractor}`,
-    `${t.bidders}: ${c.bidders}`,
-    `${t.procedure}: ${c.procedure==="neg"?t.procNeg:t.procOpen}`,
-    `${t.published}: ${c.published} · ${t.awarded}: ${c.awarded}`,
+  if(!c) return;
+  const lines=[
+    t.dossier,"=".repeat(48),
+    `${c.id} · ${muniOf(c,l)}`,
+    `${t.contractNo}: ${c.contract_number||"—"}`,
+    `${t.contractDate}: ${c.contract_date||c.awarded||"—"}`,
+    `${t.dispatchDate}: ${c.dispatch_date||"—"}`,
+    `${t.startDate}: ${c.agreement_start||"—"}`,
+    `${t.endDate}: ${c.agreement_end||"—"}`,
+    `${t.value}: ${fmt(c.value)} ${t.denars}`,
+    `${t.estimated}: ${c.estimated_value==null?"—":fmt(c.estimated_value)+" "+t.denars}`,
+    `${t.withoutVat}: ${c.price_without_vat==null?"—":fmt(c.price_without_vat)+" "+t.denars}`,
+    `${t.contractor}: ${c.contractor||"—"}`,
+    `${t.vendorAddress}: ${[c.vendor_address,c.vendor_city,c.vendor_state].filter(Boolean).join(", ")||"—"}`,
+    `${t.bidders}: ${c.bidders==null?"—":c.bidders}`,
+    `${t.procedureName}: ${c.procedure_name||"—"}`,
+    `${t.owners}: ${c.beneficial_owners||"—"}`,
+    `${t.published}: ${c.published||"—"}`,
     `${t.risk}: ${c.risk}/100`,
-    c.source_url?`URL: ${c.source_url}`:"","",t.riskNote].filter(x=>x!=="" || true).join("\n");
-  const done=()=>{S.copied=true;render();setTimeout(()=>{S.copied=false;if(S.open!==null)render();},2200);};
-  if(navigator.clipboard&&navigator.clipboard.writeText){
-    navigator.clipboard.writeText(txt).then(done,()=>fb(txt,done));
-  } else fb(txt,done);
-}
-function fb(txt,done){
-  const ta=document.createElement("textarea");ta.value=txt;
-  document.body.appendChild(ta);ta.select();
-  try{document.execCommand("copy");done();}catch(e){}
+    `${t.coverage}: ${c.evidence_coverage==null?"—":c.evidence_coverage+"%"}`,
+    "",
+    t.indicators,
+    ...(c.flags||[]).map(f=>`- ${t.chip[f.id]||f.id}: ${t.fl[f.id]?t.fl[f.id](f.p):""} (+${Number(f.points)||0} ${t.points})`),
+    "",
+    c.source_url?`URL: ${c.source_url}`:`Source dataset: ${c.source_dataset||"ESPP / e-набавки — Contracts.csv"}`,
+    "",
+    t.riskNote
+  ];
+  const txt=lines.join("\\n");
+  const done=()=>{
+    S.copied=true;render();
+    setTimeout(()=>{S.copied=false;if(S.open!==null)render();},2200);
+  };
+  try{
+    if(navigator.clipboard && window.isSecureContext){
+      await navigator.clipboard.writeText(txt);
+      done();
+      return;
+    }
+  }catch(err){
+    console.warn("Clipboard API failed; trying fallback.",err);
+  }
+  const ta=document.createElement("textarea");
+  ta.value=txt;ta.setAttribute("readonly","");
+  ta.style.position="fixed";ta.style.opacity="0";ta.style.left="-9999px";
+  document.body.appendChild(ta);ta.focus();ta.select();ta.setSelectionRange(0,ta.value.length);
+  let copied=false;
+  try{copied=document.execCommand("copy")===true;}catch(err){console.error("Copy fallback failed.",err);}
   document.body.removeChild(ta);
+  if(copied) done();
+  else alert("Не успеавме да го копираме досието. Проверете ги дозволите за clipboard и обидете се повторно.");
 }
-
 /* ============ load the live feed ============ */
 render();
 fetch("site/feed.json?t="+Date.now())
