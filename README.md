@@ -258,3 +258,27 @@ only, with estimated-price fallbacks counted and disclosed separately;
 undated contracts are disclosed. `site/live-status.json` reports
 whether the last run really fetched live ESPP data or fell back, and
 why.
+
+## Anti-corruption detection system (indicator catalogue)
+
+Sources connected (public, no login): annual procurement plans
+(9,801), contract notices (94,566; newest 15,000 archived with
+submission windows and complaint flags), cancellations (26,236 with
+reasons), award decisions, assigned contracts (official CSV export),
+beneficial owners. ESPP blocks GitHub Actions IPs (403), so each
+source is archived under `data/archive/` and refreshed live whenever
+the fetch is allowed; `site/live-status.json` proves which source ran.
+
+Indicators (evidence patterns, never proof of wrongdoing):
+- Competition: single bidder; repeated tender & competition reduction
+  (cancelled→republished, confidence-scored); competition disappeared;
+  identical bids (highest = lowest); short submission window;
+  negotiated without publication; complaint filed.
+- Price: signed price above estimate; price at estimate (≥98%, no
+  discount); price anomaly vs similar contracts; annex increases.
+- Concentration: authority capture (one winner >50% of an authority's
+  yearly spend); authority single-bidder rate >60%; repeat winner;
+  split purchase (≥3 similar contracts, same authority+company, 30 days).
+- Integrity/transparency: no annual plan for authority+year; plan
+  changed ≥4 times; large contract without beneficial-owner data;
+  year-end single-bidder signing; newly registered winner.

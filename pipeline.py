@@ -134,6 +134,18 @@ WEIGHTS = {
     "annex_increase": 25,   # scaled by severity
     "tailored_specs": 15,   # requires notice-text heuristics
     "negotiated_no_pub": 25,
+    "above_estimate": 25,       # signed price above estimated value
+    "price_at_estimate": 15,    # >=98% of estimate: no real discount
+    "identical_bids": 30,       # highest == lowest with several bidders
+    "split_purchase": 20,       # cluster of similar contracts, same pair
+    "authority_capture": 20,    # one winner takes >50% of authority spend
+    "authority_single_rate": 10,# authority mostly single-bidder
+    "owner_opacity": 10,        # large contract, no beneficial-owner data
+    "year_end_single": 10,      # signed late December, one bidder
+    "plan_missing": 10,         # no annual plan for authority+year
+    "plan_versions": 10,        # plan changed many times
+    "short_window": 15,         # notice submission window <10 days
+    "complaint": 10,            # procedure was complained/appealed
 }
 
 NEW_COMPANY_WEEKS = 26      # younger than ~6 months => flag
@@ -1278,6 +1290,21 @@ def detect_flags(row, medians, history, registry):
     if vendor and wins >= REPEAT_WINNER_MIN:
         flags.append({"id": "repeat_winner", "p": wins})
 
+    est, val = row.get("estimated_value"), row.get("value") or 0
+    if est and val:
+        ratio = val / est
+        if ratio > 1.0:
+            flags.append({"id": "above_estimate", "p": round(ratio * 100)})
+        elif ratio >= 0.98:
+            flags.append({"id": "price_at_estimate", "p": round(ratio * 100)})
+    hi, lo = row.get("highest_offer"), row.get("lowest_offer")
+    if hi and lo and hi == lo and (row.get("bidders") or 0) > 1:
+        flags.append({"id": "identical_bids", "p": row.get("bidders")})
+    if val >= 10_000_000 and not (row.get("beneficial_owners") or "").strip():
+        flags.append({"id": "owner_opacity"})
+    cd = row.get("contract_date")
+    if cd and cd.month == 12 and cd.day >= 20 and row.get("bidders") == 1:
+        flags.append({"id": "year_end_single"})
     reg = registry.get(vendor.casefold()) if vendor else None
     if reg and reg["registered"] and row.get("contract_date"):
         weeks = (row["contract_date"] - reg["registered"]).days // 7
@@ -1526,6 +1553,123 @@ def build_company_index(feed):
     }
 
 
+def _archive_or_fetch(name, fetch_fn):
+    archived = _load_archive(name)
+    if not ESPP_LIVE:
+        return archived
+    try:
+        fresh = fetch_fn(EsppClient())
+        merged = {r.get("Id") or r.get("ProcessNumber"): r for r in archived}
+        for r in fresh:
+            merged[r.get("Id") or r.get("ProcessNumber")] = r
+        out = list(merged.values())
+        _save_archive(name, out)
+        return out
+    except Exception as e:
+        LIVE_STATUS["error"] = (LIVE_STATUS["error"] + f" {name}: {e}").strip()
+        print(f"[live] {name} fetch failed ({e}); using archive", file=sys.stderr)
+        return archived
+
+
+def fetch_plans(client):
+    plans, start = [], 0
+    while True:
+        page = client.grid("AnnualProcurementPlans/GetPublicAnnualPlansGridData",
+                           {}, ["Year", "ContractingInstitutionName",
+                                "AnnouncementDate"], 2, start, 500)
+        data = page.get("data") or []
+        if not data:
+            break
+        plans += data
+        start += len(data)
+        if len(plans) >= (page.get("recordsTotal") or 0):
+            break
+    return plans
+
+
+def fetch_notices(client, limit=15000):
+    cols = ["ProcessNumber", "ContractingInstitutionName", "Subject",
+            "AnnouncementDate", "FinalDay", "IsComplained",
+            "EntityProcedureType", "IsSmallPublicProcurement"]
+    notices, start = [], 0
+    while len(notices) < limit:
+        page = client.grid("Services/Notices.asmx/GetGridData", {}, cols,
+                           3, start, 500)
+        data = page.get("data") or []
+        if not data:
+            break
+        notices += data
+        start += len(data)
+    return notices
+
+
+def contextual_flags(rows):
+    """Cross-contract indicators: splitting, capture, authority profile,
+    annual-plan discipline, notice window/complaints."""
+    from collections import defaultdict
+    out = defaultdict(list)
+    groups = defaultdict(list)
+    for r in rows:
+        if r.get("contract_date") and r.get("contractor"):
+            groups[(_norm_text(r.get("authority")), _norm_text(r.get("contractor")),
+                    _norm_text(r.get("subject"))[:60])].append(r)
+    for group in groups.values():
+        if len(group) < 3:
+            continue
+        for r in group:
+            window = [x for x in group
+                      if abs((x["contract_date"] - r["contract_date"]).days) <= 30]
+            if len(window) >= 3:
+                out[id(r)].append({"id": "split_purchase", "p": len(window)})
+    spend, total, single, count = (defaultdict(float), defaultdict(float),
+                                   defaultdict(int), defaultdict(int))
+    for r in rows:
+        if not r.get("contract_date"):
+            continue
+        key = (_norm_text(r.get("authority")), r["contract_date"].year)
+        total[key] += r.get("value") or 0
+        count[key] += 1
+        if r.get("bidders") == 1:
+            single[key] += 1
+        spend[key + (_norm_text(r.get("contractor")),)] += r.get("value") or 0
+    for r in rows:
+        if not r.get("contract_date"):
+            continue
+        key = (_norm_text(r.get("authority")), r["contract_date"].year)
+        share = (spend[key + (_norm_text(r.get("contractor")),)] / total[key]
+                 if total[key] else 0)
+        if share > 0.5 and count[key] >= 5:
+            out[id(r)].append({"id": "authority_capture", "p": round(share * 100)})
+        if count[key] >= 20 and single[key] / count[key] > 0.6:
+            out[id(r)].append({"id": "authority_single_rate",
+                               "p": round(single[key] / count[key] * 100)})
+    plans = _archive_or_fetch("plans.json.gz", fetch_plans)
+    if plans:
+        plan_by = {(_norm_text(pl.get("ContractingInstitutionName")), pl.get("Year")): pl
+                   for pl in plans}
+        for r in rows:
+            if not r.get("contract_date"):
+                continue
+            pl = plan_by.get((_norm_text(r.get("authority")), r["contract_date"].year))
+            if pl is None:
+                out[id(r)].append({"id": "plan_missing"})
+            elif (pl.get("CurrentVersion") or 0) >= 7:
+                out[id(r)].append({"id": "plan_versions", "p": pl.get("CurrentVersion")})
+    notices = _archive_or_fetch("notices.json.gz", fetch_notices)
+    notice_by = {n.get("ProcessNumber"): n for n in notices if n.get("ProcessNumber")}
+    for r in rows:
+        n = notice_by.get(r.get("notice_id"))
+        if not n:
+            continue
+        pub = parse_date((n.get("AnnouncementDate") or "")[:10])
+        dl = parse_date((n.get("FinalDay") or "")[:10])
+        if pub and dl and 0 < (dl - pub).days < 10:
+            out[id(r)].append({"id": "short_window", "p": (dl - pub).days})
+        if n.get("IsComplained"):
+            out[id(r)].append({"id": "complaint"})
+    return out
+
+
 def main():
     rows = fetch_contracts()
     registry = load_registry()
@@ -1536,6 +1680,7 @@ def main():
     seen_ids = {}
     repeats = repeat_history(rows)
     rounds_by_process = load_rounds()
+    context = contextual_flags(rows)
     if ESPP_LIVE:
         try:
             for proc, rounds in live_rounds_by_process(rows).items():
@@ -1551,6 +1696,7 @@ def main():
             flags.append({"id": "republished_single", "p": len(cancelled), "points": WEIGHTS["republished_single"]})
         if row.get("bidders") == 1 and earlier:
             flags.append({"id": "repeat_single", "p": earlier, "q": competitive, "points": WEIGHTS["repeat_single"]})
+        flags.extend(context.get(id(row), []))
         base_id = row["id"] or f"ESPP-ROW-{index + 1:06d}"
         seen_ids[base_id] = seen_ids.get(base_id, 0) + 1
         unique_id = base_id if seen_ids[base_id] == 1 else f"{base_id}#{seen_ids[base_id]}"
