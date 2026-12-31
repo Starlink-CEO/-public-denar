@@ -2,29 +2,41 @@ name: daily-feed
 on:
   schedule:
     - cron: "15 4 * * *"
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      backfill:
+        description: "Fetch ALL years from e-nabavki into the archive (first run only, takes a while)"
+        type: boolean
+        default: false
 permissions:
   contents: write
 jobs:
   build-feed:
     runs-on: ubuntu-latest
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-      - name: Run pipeline
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+      - name: Run pipeline (live e-nabavki, no date limit on the site)
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           ESPP_CSV_URL: ${{ secrets.ESPP_CSV_URL }}
           FEED_OUT: site/feed.json
+          COMPANY_OUT: site/companies.json
+          ESPP_LIVE: "1"
+          BACKFILL: ${{ inputs.backfill && '1' || '0' }}
+          LIVE_DETAIL_MAX: "40"
         run: |
-          mkdir -p site
-          python pipeline.py
-      - name: Save the fresh feed
+          mkdir -p site data/archive
+          python -u pipeline.py
+      - name: Save the fresh feed and archive
         run: |
           git config user.name "public-denar-bot"
           git config user.email "bot@users.noreply.github.com"
-          git add site/feed.json
-          git diff --cached --quiet || git commit -m "daily feed update"
+          git add site/ data/archive/
+          git diff --cached --quiet || git commit -m "daily feed update (live e-nabavki)"
           git push
