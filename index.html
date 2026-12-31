@@ -42,6 +42,7 @@ select{width:100%;padding:10px 12px;font-family:inherit;font-size:14px;
   padding:14px;margin-bottom:12px;cursor:pointer;display:flex;gap:12px;align-items:flex-start}
 .tid{font-family:'IBM Plex Mono',monospace;font-size:11px;color:var(--mid);margin-bottom:4px}
 .tmuni{font-family:'IBM Plex Serif',Georgia,serif;font-weight:700;font-size:16px;margin-bottom:2px}
+.tcity{font-size:12px;color:var(--mid);margin-bottom:4px}
 .tsub{font-size:13.5px;margin-bottom:8px}
 .tsub b{font-family:'IBM Plex Mono',monospace}
 .chips{display:flex;flex-wrap:wrap;gap:6px}
@@ -235,12 +236,15 @@ const esc = s => String(s==null?"":s).replace(/[&<>"']/g,
   c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const fmt = n => String(Math.round(n||0)).replace(/\B(?=(\d{3})+(?!\d))/g,".");
 const rc = r => r>=70?"var(--stamp)":r>=40?"var(--amber)":"var(--green)";
-const muniOf = (c,l) => (typeof c.muni==="string"?c.muni:(c.muni&&(c.muni[l]||c.muni.mk||c.muni.en))) || c.authority || "—";
+// Keep the contracting institution and its city as separate concepts.
+// `authority` is the legal/public body name; `muni` is the city from CICity.
+const institutionOf = c => c.authority || c.institution || "—";
+const cityOf = (c,l) => (typeof c.muni==="string"?c.muni:(c.muni&&(c.muni[l]||c.muni.mk||c.muni.en))) || c.municipality || "—";
 const subjOf = (c,l) => (typeof c.subject==="string"?c.subject:(c.subject&&(c.subject[l]||c.subject.mk||c.subject.en))) || "";
 const summOf = (c,l) => c.summary&&(c.summary[l]||c.summary.mk||c.summary.en);
 const tmpl = (c,l) => {
   const t=T[l];
-  return t.lead(muniOf(c,l),fmt(c.value),c.contractor,subjOf(c,l))
+  return t.lead(institutionOf(c),fmt(c.value),c.contractor,subjOf(c,l))
     +(c.flags&&c.flags.length?" "+c.flags.map(f=>t.fl[f.id]?t.fl[f.id](f.p):"").join(" "):"");
 };
 
@@ -270,8 +274,8 @@ function renderShell(){
 }
 function renderFeed(){
   const t=T[S.lang], l=S.lang;
-  const munis=[...new Set(S.data.map(c=>muniOf(c,l)))].sort();
-  const list=S.data.filter(c=>S.muni==="all"||muniOf(c,l)===S.muni).sort((a,b)=>b.risk-a.risk);
+  const munis=[...new Set(S.data.map(c=>cityOf(c,l)).filter(m=>m && m!=="—"))].sort();
+  const list=S.data.filter(c=>S.muni==="all"||cityOf(c,l)===S.muni).sort((a,b)=>b.risk-a.risk);
   $("view").innerHTML=
     `<select onchange="setMuni(this.value)">
       <option value="all">${t.allMunis}</option>
@@ -280,7 +284,7 @@ function renderFeed(){
     list.map((c,i)=>`<div class="tcard" style="border-left:4px solid ${rc(c.risk)}" onclick="openCase(${S.data.indexOf(c)})">
       <div style="flex:1;min-width:0">
         <div class="tid">${esc(c.id)}</div>
-        <div class="tmuni">${esc(muniOf(c,l))}</div>
+        <div class="tmuni">${esc(institutionOf(c))}</div><div class="tcity">${esc(cityOf(c,l))}</div>
         <div class="tsub">${esc(subjOf(c,l))} · <b>${fmt(c.value)} ${t.denars}</b></div>
         <div class="chips">${chipsOf(c)}</div>
       </div>${stamp(c.risk,false)}</div>`).join("");
@@ -303,7 +307,8 @@ function renderCase(){
     <div class="panel">
       <div class="chead"><div>
         <div class="tid">${esc(c.id)}</div>
-        <h2>${esc(muniOf(c,l))}</h2>
+        <h2>${esc(institutionOf(c))}</h2>
+        <div class="tcity">${esc(cityOf(c,l))}</div>
         <div class="csub">${esc(subjOf(c,l))}</div>
       </div>${stamp(c.risk,true)}</div>
       ${ai?`<div class="ailbl">${t.aiLbl}</div>`:""}
@@ -324,7 +329,7 @@ function renderCase(){
 }
 function renderRank(){
   const t=T[S.lang], l=S.lang, agg={};
-  S.data.forEach(c=>{const m=muniOf(c,l);(agg[m]=agg[m]||{s:0,n:0});agg[m].s+=c.risk;agg[m].n++;});
+  S.data.forEach(c=>{const m=cityOf(c,l);(agg[m]=agg[m]||{s:0,n:0});agg[m].s+=c.risk;agg[m].n++;});
   const rows=Object.entries(agg).map(([m,a])=>({m,avg:Math.round(a.s/a.n),n:a.n}))
     .sort((a,b)=>b.avg-a.avg);
   $("view").innerHTML=`<div class="panel">
@@ -356,7 +361,7 @@ async function copyDossier(){
   if(!c) return;
   const lines=[
     t.dossier,"=".repeat(48),
-    `${c.id} · ${muniOf(c,l)}`,
+    `${c.id} · ${institutionOf(c)} (${cityOf(c,l)})`,
     `${t.contractNo}: ${c.contract_number||"—"}`,
     `${t.contractDate}: ${c.contract_date||c.awarded||"—"}`,
     `${t.dispatchDate}: ${c.dispatch_date||"—"}`,
