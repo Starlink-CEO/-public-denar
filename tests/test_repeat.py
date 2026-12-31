@@ -131,3 +131,50 @@ class ArchiveTest(unittest.TestCase):
                              [2015, 2026, 2026])
         finally:
             P.ARCHIVE_DIR = old
+
+
+class InvestigationTest(unittest.TestCase):
+    def test_similarity_confidence_levels(self):
+        self.assertEqual(P.match_confidence(1.0), "strong")
+        self.assertEqual(P.match_confidence(0.8), "possible")
+        self.assertEqual(P.match_confidence(0.6), "weak")
+        self.assertIsNone(P.match_confidence(0.4))
+        sim = P._subject_similarity("Набавка на медицинска опрема за болница",
+                                    "Набавка на медицинска опрема")
+        self.assertGreater(sim, 0.5)
+
+    def test_elevated_pattern(self):
+        rounds = [
+            {"outcome": "cancelled", "process_number": "1/2026",
+             "published": "01.01.2026", "deadline": "01.03.2026",
+             "bidders": ["A", "B", "C", "D"], "requirements": "ISO 9001",
+             "estimated_value": "100", "procedure": "open",
+             "match_confidence": "strong"},
+            {"outcome": "cancelled", "process_number": "2/2026",
+             "published": "01.05.2026", "deadline": "01.06.2026",
+             "bidders": ["A", "B", "C"], "requirements": "ISO 9001",
+             "estimated_value": "100", "procedure": "open",
+             "match_confidence": "strong"},
+            {"outcome": "awarded", "process_number": "3/2026",
+             "published": "01.08.2026", "deadline": "15.08.2026",
+             "bidders": ["A"], "winner": "A",
+             "requirements": "ISO 9001; ISO 14001; local warehouse",
+             "estimated_value": "150", "procedure": "open"},
+        ]
+        inv = P.investigation_summary(rounds, "A")
+        self.assertEqual(inv["level"], "elevated")
+        self.assertEqual(inv["unsuccessful"], 2)
+        self.assertEqual(inv["disappeared"], ["B", "C", "D"])
+        self.assertIn("requirements", inv["material_changes"])
+        self.assertIn("estimated_value", inv["material_changes"])
+        self.assertIn("submission_deadline", inv["material_changes"])
+        self.assertEqual(inv["match_confidence"], "strong")
+
+    def test_single_cancellation_is_review(self):
+        rounds = [
+            {"outcome": "cancelled", "bidders": [], "match_confidence": "strong",
+             "published": "01.01.2026", "deadline": "01.02.2026"},
+            {"outcome": "awarded", "bidders": ["A"], "winner": "A",
+             "published": "01.04.2026", "deadline": "01.05.2026"},
+        ]
+        self.assertEqual(P.investigation_summary(rounds, "A")["level"], "review")
