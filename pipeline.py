@@ -47,6 +47,7 @@ DEPLOYMENT NOTES
 """
 
 import csv
+import gzip
 import io
 import json
 import os
@@ -70,6 +71,10 @@ ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 MODEL = "claude-sonnet-4-6"
 AI_MAX_ITEMS = int(os.environ.get("AI_MAX_ITEMS", "0"))  # 0 = deterministic summaries only
 LOOKBACK_DAYS = int(os.environ.get("LOOKBACK_DAYS", "0"))
+ESPP_LIVE = os.environ.get("ESPP_LIVE", "0") == "1"
+LIVE_MONTHS = int(os.environ.get("LIVE_MONTHS", "18"))
+CANCEL_MONTHS = int(os.environ.get("CANCEL_MONTHS", str(LIVE_MONTHS + 12)))
+LIVE_DETAIL_MAX = int(os.environ.get("LIVE_DETAIL_MAX", "40"))
 
 # Map ESPP CSV headers -> canonical field names.
 # Left side: canonical. Right side: candidate header substrings
@@ -238,7 +243,12 @@ def sniff_delimiter(text: str) -> str:
 
 
 def fetch_contracts():
-    """Load ESPP CSV, preferring configured URL and then bundled CSV."""
+    """Load contracts: live ESPP (ESPP_LIVE=1), configured URL, bundled CSV."""
+    if ESPP_LIVE:
+        try:
+            return fetch_live_contracts(LIVE_MONTHS)
+        except Exception as e:
+            print(f"[live] live contracts failed ({e}); falling back", file=sys.stderr)
     raw = None
     candidates = [ESPP_CSV_URL, DATA_GOV_URL]
     for url in candidates:
@@ -266,6 +276,10 @@ def fetch_contracts():
     if text is None:
         sys.exit("[extract] no valid data source reachable and data/Contracts.csv is missing")
 
+    return parse_contracts_text(text)
+
+
+def parse_contracts_text(text):
     delim = sniff_delimiter(text)
     reader = csv.DictReader(io.StringIO(text), delimiter=delim)
     print(f"[extract] delimiter: '{delim}' · columns found: {reader.fieldnames}")
@@ -449,20 +463,53 @@ def repeat_history(rows):
             continue
         for r in items:
             earlier = 0
+            competitive = 0
             for pid, old in procs.items():
-                if pid == r["notice_id"] or max(o["contract_date"] for o in old) >= r["contract_date"]:
+                earlier_date = max(o["contract_date"] for o in old)
+                # Only a recent earlier procedure is a meaningful comparison;
+                # a competitive award many years ago does not show that
+                # competition has now disappeared for the same purchase.
+                if pid == r["notice_id"] or not (0 < (r["contract_date"] - earlier_date).days <= 1095):
                     continue
                 competed = any((o.get("bidders") or 0) >= 2 for o in old)
                 same = any(o.get("bidders") == 1 and o.get("contractor") == r.get("contractor") for o in old)
                 earlier += bool(competed or same)
-            result[id(r)] = (number, earlier)
+                competitive += bool(competed)
+            result[id(r)] = (number, earlier, competitive)
     return result
 
 
+_CANCELLED = {"cancelled", "canceled", "annulled", "no_winner",
+              "closed_without_winner", "поништен", "поништена", "без добитник"}
+_AWARDED = {"awarded", "contracted", "доделен", "доделена", "склучен"}
+
+
+def _norm_outcome(value):
+    v = (value or "").strip().lower()
+    if v in _CANCELLED:
+        return "cancelled"
+    if v in _AWARDED:
+        return "awarded"
+    return v
+
+
 def load_rounds(path=None):
-    """data/Rounds.csv: one line per publication of a tender.
-    Returns {process_number: earlier and awarded rounds of the same case}."""
-    path = path or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "Rounds.csv")
+    """data/Rounds.csv: one line per publication of the same tender case.
+
+    Columns: case_id;process_number;authority;subject;published;deadline;
+    outcome (cancelled|awarded);cancel_reason;bidders (names separated by |);
+    winner;estimated_value;procedure;requirements;source_url
+
+    This is the ONLY verified source for the republication indicator.
+    The awarded-contracts export (Contracts.csv) contains no cancelled
+    procedures, no losing bidders and no tender requirements, so those
+    facts must never be inferred from it. Populate Rounds.csv from the
+    ESPP notice/dossier records (or a future notices export) and keep
+    source_url on every row so each round is checkable.
+    Returns {awarded process_number: [rounds in publication order]}.
+    """
+    path = path or os.environ.get("ROUNDS_CSV") or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "data", "Rounds.csv")
     if not os.path.isfile(path):
         return {}
     with open(path, encoding="utf-8-sig", newline="") as f:
@@ -471,11 +518,11 @@ def load_rounds(path=None):
         lines = list(csv.DictReader(f, delimiter=";" if ";" in head else ","))
     cases = {}
     for line in lines:
-        r = {k: (v or "").strip() for k, v in line.items() if k}
+        r = {k.strip(): (v or "").strip() for k, v in line.items() if k}
         day = parse_date(r.get("published"))
         if r.get("case_id") and day:
             r["bidders"] = [n.strip() for n in r.get("bidders", "").split("|") if n.strip()]
-            r["outcome"] = r.get("outcome", "").lower()
+            r["outcome"] = _norm_outcome(r.get("outcome"))
             cases.setdefault(r["case_id"], []).append((day, r))
     result = {}
     for items in cases.values():
@@ -487,6 +534,448 @@ def load_rounds(path=None):
     return result
 
 
+def _days_to_bid(round_):
+    start, end = parse_date(round_.get("published")), parse_date(round_.get("deadline"))
+    return (end - start).days if start and end else None
+
+
+def republication_summary(rounds, winner=""):
+    """Summarise a verified cancelled -> republished -> awarded sequence.
+
+    Answers, from source rows only: how many times was it published, how
+    many times closed without a winner, who bid in each round, who bid
+    earlier but is absent from the final round, and what changed between
+    rounds (requirements, estimate, procedure, subject, days to bid).
+    It deliberately does NOT conclude the tender was tailored; that is
+    one hypothesis a journalist must test against the documents.
+    """
+    if not rounds:
+        return None
+    cancelled = [r for r in rounds if r.get("outcome") == "cancelled"]
+    final = rounds[-1]
+    final_keys = {_company_key(n) for n in final.get("bidders", [])}
+    earlier_bidders, seen = [], set()
+    for r in rounds[:-1]:
+        for name in r.get("bidders", []):
+            key = _company_key(name)
+            if key and key not in seen:
+                seen.add(key)
+                earlier_bidders.append(name)
+    disappeared = [n for n in earlier_bidders if _company_key(n) not in final_keys]
+    changes = []
+    for prev, cur in zip(rounds, rounds[1:]):
+        diff = {}
+        for field in ("requirements", "estimated_value", "procedure", "subject"):
+            if (prev.get(field) or "") != (cur.get(field) or ""):
+                diff[field] = {"from": prev.get(field) or "", "to": cur.get(field) or ""}
+        prev_days, cur_days = _days_to_bid(prev), _days_to_bid(cur)
+        if prev_days != cur_days:
+            diff["days_to_bid"] = {"from": prev_days, "to": cur_days}
+        if diff:
+            changes.append({"process_number": cur.get("process_number", ""), "changed": diff})
+    return {
+        "publications": len(rounds),
+        "cancelled_without_winner": len(cancelled),
+        "earlier_bidders": earlier_bidders,
+        "final_bidders": final.get("bidders", []),
+        "disappeared_bidders": disappeared,
+        "winner": winner or final.get("winner", ""),
+        "changes": changes,
+    }
+
+
+# ------------------------------------------------------------
+# 1b. LIVE ESPP (e-nabavki.gov.mk public area, no login)
+# ------------------------------------------------------------
+# Endpoints used by the public Angular app itself (checked 31.12.2026):
+#   Services/Contracts.asmx/GenerateCsvFile + DownloadCsvFile
+#       -> the same Contracts.csv export, generated per date range
+#   Services/Cancelations.asmx/GetGridData   (DataTables POST)
+#   Services/Notices.asmx/GetGridData        (DataTables POST)
+#   Services/AcceptanceNotifications.asmx/GetGridData
+#   Dossie/GetNotificationForAcppDetails / GetCancellationDetails /
+#          GetDossieForEntity                (JSON POST)
+# Requests are sequential, paged at 1000, with small pauses: this is a
+# once-a-day public-data sync, not a crawl. If ESPP changes or blocks,
+# the pipeline falls back to the bundled CSV and says so in the log.
+
+import http.cookiejar
+import time
+import urllib.parse
+
+ESPP_BASE = "https://e-nabavki.gov.mk/"
+
+
+class EsppClient:
+    def __init__(self):
+        self.jar = http.cookiejar.CookieJar()
+        self.opener = urllib.request.build_opener(
+            urllib.request.HTTPCookieProcessor(self.jar))
+        self.headers = {
+            "User-Agent": "PublicDenar/1.0 (public procurement transparency; daily sync)",
+            "Referer": ESPP_BASE + "PublicAccess/home.aspx",
+            "X-Requested-With": "XMLHttpRequest",
+        }
+        self._get("PublicAccess/home.aspx")  # session cookie
+
+    def _open(self, req, timeout=90):
+        with self.opener.open(req, timeout=timeout) as r:
+            return r.read()
+
+    def _get(self, path, params=None):
+        url = ESPP_BASE + path
+        if params:
+            url += "?" + urllib.parse.urlencode(params)
+        return self._open(urllib.request.Request(url, headers=self.headers))
+
+    def grid(self, path, discriminator, columns, order_column, start, length=1000):
+        """One DataTables server-side page (POST form, as the UI does)."""
+        params = {"draw": "1", "start": str(start), "length": str(length),
+                  "search[value]": "", "search[regex]": "false",
+                  "Discriminator": json.dumps(discriminator, ensure_ascii=False),
+                  "order[0][column]": str(order_column), "order[0][dir]": "desc"}
+        for i, col in enumerate(columns):
+            params[f"columns[{i}][data]"] = col
+            params[f"columns[{i}][name]"] = ""
+            params[f"columns[{i}][searchable]"] = "true"
+            params[f"columns[{i}][orderable]"] = "true"
+            params[f"columns[{i}][search][value]"] = ""
+            params[f"columns[{i}][search][regex]"] = "false"
+        req = urllib.request.Request(
+            ESPP_BASE + path, data=urllib.parse.urlencode(params).encode(),
+            headers=self.headers, method="POST")
+        return json.loads(self._open(req))
+
+    def detail(self, path, payload):
+        req = urllib.request.Request(
+            ESPP_BASE + path, data=json.dumps(payload).encode(),
+            headers={**self.headers, "Content-Type": "application/json; charset=utf-8"},
+            method="POST")
+        return json.loads(self._open(req, timeout=60))
+
+    def contracts_csv(self, date_from, date_to):
+        """Generate + download the official Contracts.csv for a date range."""
+        model = {"ContractingInstitutionName": "", "VendorMB": "", "ProcessNumber": "",
+                 "PeriodFrom": "", "PeriodTo": "",
+                 "DateContractFrom": date_from.strftime("%d.%m.%Y"),
+                 "DateContractTo": date_to.strftime("%d.%m.%Y"),
+                 "Subject": "", "ProcureInChargePerson": "", "TypeOfPublicContracts": "",
+                 "TypeOfProcedure": "", "TypeOfQuartalEvidenceContract": "",
+                 "SpecialServicesCategory": "", "OfferType": "", "IsTerminated": "",
+                 "BeneficialOwnerFullName": "", "BeneficialOwnerStage": ""}
+        params = {"searchModel": json.dumps(model, ensure_ascii=False),
+                  "hasFilter": "true", "archiveYear": "0"}
+        record_id = None
+        for _ in range(60):  # generation is async; UI polls every 10s
+            data = json.loads(self._get("Services/Contracts.asmx/GenerateCsvFile", params))
+            record_id = data.get("RecordId") or record_id
+            if not data.get("IsGenerating"):
+                break
+            time.sleep(10)
+        if not record_id:
+            raise RuntimeError("ESPP did not return a CSV record id")
+        return self._get("Services/Contracts.asmx/DownloadCsvFile",
+                         {"recordId": record_id})
+
+
+def _month_chunks(months, today=None):
+    """Quarterly (from, to) chunks covering the last `months` months."""
+    today = today or datetime.now()
+    end = today
+    chunks = []
+    remaining = months
+    while remaining > 0:
+        step = min(3, remaining)
+        year, month = end.year, end.month - step
+        while month <= 0:
+            month += 12
+            year -= 1
+        start = end.replace(year=year, month=month, day=min(end.day, 28))
+        chunks.append((start, end))
+        end = start - timedelta(days=1)
+        remaining -= step
+    return chunks
+
+
+def fetch_live_contracts(months):
+    client = EsppClient()
+    rows = []
+    for date_from, date_to in _month_chunks(months):
+        print(f"[live] contracts {date_from:%d.%m.%Y}–{date_to:%d.%m.%Y} …")
+        raw = client.contracts_csv(date_from, date_to)
+        text = decode_csv(raw)
+        chunk = parse_contracts_text(text)
+        print(f"[live]   {len(chunk)} contracts")
+        rows.extend(chunk)
+        time.sleep(1)
+    # De-duplicate chunk-boundary overlaps by contract identity.
+    seen, unique = set(), []
+    for r in rows:
+        key = (r["notice_id"], r["contract_number"], r["contractor"],
+               str(r["contract_date"]), r["value"])
+        if key not in seen:
+            seen.add(key)
+            unique.append(r)
+    print(f"[live] {len(unique)} live contracts (last {months} months)")
+    if not unique:
+        raise RuntimeError("live ESPP returned no contracts")
+    return unique
+
+
+_CANCEL_DISC = {"ContractingInstitution": {"id": 0, "text": ""}, "ProcessNumber": "",
+                "ContractingInstitutionName": "", "TypeOfCancellation": "0",
+                "PeriodFrom": "", "PeriodTo": "", "CancellationInformation": ""}
+_CANCEL_COLS = ["ProcessNumber", "SubjectForCancellation", "CiName",
+                "DateForAnnouncement", "TypeOfCancellation",
+                "InformationForReasonForCancellation", "CancellationOfParts"]
+
+
+def fetch_live_cancellations(client, months):
+    cutoff = datetime.now() - timedelta(days=months * 31)
+    out, start = [], 0
+    while True:
+        page = client.grid("Services/Cancelations.asmx/GetGridData",
+                           _CANCEL_DISC, _CANCEL_COLS, 3, start, 1000)
+        data = page.get("data") or []
+        if not data:
+            break
+        out.extend(data)
+        oldest = parse_date((data[-1].get("DateForAnnouncement") or "")[:10])
+        print(f"[live] cancellations {len(out)} (oldest {oldest:%d.%m.%Y})"
+              if oldest else f"[live] cancellations {len(out)}")
+        if oldest and oldest < cutoff:
+            break
+        start += len(data)
+        time.sleep(1)
+    return [c for c in out
+            if (parse_date((c.get("DateForAnnouncement") or "")[:10]) or datetime.min) >= cutoff]
+
+
+def _norm_text(value):
+    import unicodedata
+    text = unicodedata.normalize("NFKC", str(value or "")).casefold()
+    text = re.sub(r"\(\s*(втор|трет|четврт|петти)[^)]*пат\s*\)", " ", text)
+    text = re.sub(r"\b20\d\d\b", " ", text)
+    return " ".join(re.findall(r"\w+", text))
+
+
+def match_republications(rows, cancellations, window_days=365):
+    """Cancelled rounds preceding a single-bidder award of the same purchase.
+
+    Same contracting authority + same normalized subject, cancellation
+    within `window_days` before the contract, and no intervening award
+    of the same purchase in between (that would break the chain and
+    suggest a recurring purchase rather than a republication).
+    Returns {id(row): [cancelled round dicts]}.
+    """
+    by_key, awards = {}, {}
+    for c in cancellations:
+        key = (_norm_text(c.get("CiName")), _norm_text(c.get("SubjectForCancellation")))
+        if key[0] and len(key[1]) >= 12:
+            by_key.setdefault(key, []).append(c)
+    for r in rows:
+        if r.get("contract_date"):
+            key = (_norm_text(r.get("authority")), _norm_text(r.get("subject")))
+            awards.setdefault(key, []).append((r["contract_date"], r.get("notice_id")))
+    result = {}
+    for r in rows:
+        if r.get("bidders") != 1 or not r.get("contract_date"):
+            continue
+        key = (_norm_text(r.get("authority")), _norm_text(r.get("subject")))
+        rounds = []
+        for c in by_key.get(key, []):
+            cancelled_on = parse_date((c.get("DateForAnnouncement") or "")[:10])
+            if not cancelled_on or c.get("ProcessNumber") == r.get("notice_id"):
+                continue
+            if not (0 < (r["contract_date"] - cancelled_on).days <= window_days):
+                continue
+            if any(cancelled_on < d < r["contract_date"] and pid != r.get("notice_id")
+                   for d, pid in awards.get(key, [])):
+                continue
+            reason = (c.get("InformationForReasonForCancellationStr")
+                      or c.get("InformationForReasonForCancellation") or "")
+            extra = c.get("TenderDocumentationOmissionsReason") or ""
+            rounds.append({
+                "case_id": "live-" + key[0][:40] + "-" + key[1][:40],
+                "process_number": c.get("ProcessNumber") or "",
+                "authority": c.get("CiName") or "",
+                "subject": c.get("SubjectForCancellation") or "",
+                "published": "", "deadline": "",
+                "cancelled_on": cancelled_on.strftime("%d.%m.%Y"),
+                "outcome": "cancelled",
+                "cancel_reason": (reason + (" — " + extra if extra else "")).strip(),
+                "bidders": [], "winner": "", "estimated_value": "",
+                "procedure": "", "requirements": "",
+                "source_url": ESPP_BASE + "PublicAccess/home.aspx#/dossie-cancelation/"
+                              + str(c.get("Id") or ""),
+                "_cancel_id": c.get("Id") or "",
+            })
+        if rounds:
+            rounds.sort(key=lambda x: parse_date(x["cancelled_on"]))
+            # One round per cancelled process number.
+            dedup = {}
+            for rd in rounds:
+                dedup[rd["process_number"] or rd["cancelled_on"]] = rd
+            result[id(r)] = sorted(dedup.values(),
+                                   key=lambda x: parse_date(x["cancelled_on"]))
+    return result
+
+
+_NOTICE_DISC = {"ContractingInstitution": "", "EauctionOnly": False,
+                "TypeOfPublicContract": "", "Status": "", "OngoingComplitedStatus": "",
+                "TypeOfProcedure": 0, "ProcessNumber": "", "IsSmallPublicProcurement": False,
+                "EprocurementOnly": False, "PrivatePartnershipOnly": False,
+                "ContractingInstitutionName": "", "Subject": "", "PeriodFrom": "",
+                "PeriodTo": "", "SmallOnly": False, "BigOnly": False, "LotSubject": "",
+                "OfferType": "", "IsFrameworkAgreement": "", "HasTechnicalDialog": ""}
+_NOTICE_COLS = ["ProcessNumber", "ContractingInstitutionName", "Subject",
+                "GoodsWorksServices", "EntityProcedureType", "AnnouncementDate",
+                "FinalDay", "Documents"]
+_ACPP_DISC = {"ContractingInstitution": {"id": 0, "text": ""}, "VendorMB": "",
+              "ProcessNumber": "", "ContractingInstitutionName": "", "PeriodFrom": "",
+              "PeriodTo": "", "DateContractFrom": "", "DateContractTo": "", "Subject": "",
+              "Contractor": "", "TypeOfPublicContracts": "", "TypeOfProcedure": "",
+              "OfferType": "", "IsTerminated": "", "BeneficialOwnerFullName": "",
+              "BeneficialOwnerStage": ""}
+_ACPP_COLS = ["ProcessNumber", "ContractingInstitutionName", "Subject", "ProcurementType",
+              "ProcedureType", "AssignementDate", "PersonInCharge", "EstimatedPrice",
+              "AssignedPrice", "AnnouncementDate", "BeneficialOwners", "Documents"]
+
+
+def _fmt_day(value):
+    d = parse_date(str(value or "")[:10])
+    return d.strftime("%d.%m.%Y") if d else ""
+
+
+def enrich_rounds(client, row, cancelled_rounds):
+    """Fill publication dates, bidders and requirement fingerprints.
+
+    Best-effort per candidate: any failure leaves the grid-level
+    timeline intact. Returns the full rounds list incl. final award.
+    """
+    rounds = [dict(r) for r in cancelled_rounds]
+    final = {
+        "case_id": rounds[0]["case_id"] if rounds else "",
+        "process_number": row.get("notice_id") or "",
+        "authority": row.get("authority") or "", "subject": row.get("subject") or "",
+        "published": "", "deadline": "", "outcome": "awarded", "cancel_reason": "",
+        "bidders": [row["contractor"]] if row.get("contractor") else [],
+        "winner": row.get("contractor") or "",
+        "estimated_value": str(row.get("estimated_value") or ""),
+        "procedure": row.get("procedure") or "", "requirements": "",
+        "source_url": ESPP_BASE + "PublicAccess/home.aspx#/notices",
+    }
+    # Notice publication/deadline for every round, by process number.
+    for rd in rounds + [final]:
+        if not rd["process_number"]:
+            continue
+        try:
+            page = client.grid("Services/Notices.asmx/GetGridData",
+                               {**_NOTICE_DISC, "ProcessNumber": rd["process_number"]},
+                               _NOTICE_COLS, 5, 0, 5)
+            hit = next((n for n in page.get("data") or []
+                        if n.get("ProcessNumber") == rd["process_number"]), None)
+            if hit:
+                rd["published"] = _fmt_day(hit.get("AnnouncementDate"))
+                rd["deadline"] = _fmt_day(hit.get("FinalDay"))
+                rd["_notice_id"] = hit.get("Id") or ""
+                rd["source_url"] = (ESPP_BASE + "PublicAccess/home.aspx#/dossie/"
+                                    + str(hit.get("Id") or ""))
+            time.sleep(0.3)
+        except Exception as e:
+            print(f"[live] notice lookup {rd['process_number']} failed: {e}", file=sys.stderr)
+    # Requirement fingerprint from each notice dossier.
+    for rd in rounds + [final]:
+        if not rd.get("_notice_id"):
+            continue
+        try:
+            det = client.detail("Dossie/GetDossieForEntity",
+                                {"entityId": rd["_notice_id"]})
+            info = det.get("EconomicFinancialTechnicalInfo") or {}
+            docs = info.get("AnnouncementRequestedDocumentsViewModel") or []
+            flat = []
+            for doc in docs if isinstance(docs, list) else []:
+                flat.extend(doc if isinstance(doc, list) else [doc])
+            names = []
+            for doc in flat:
+                if isinstance(doc, dict):
+                    names.append(str(doc.get("DocumentTypeName") or doc.get("Name")
+                                     or doc.get("DocumentName") or doc.get("Title") or ""))
+            if info.get("AssuranceOfQualityExecutionOfAgreementPercentage"):
+                names.append("quality assurance "
+                             + str(info["AssuranceOfQualityExecutionOfAgreementPercentage"]) + "%")
+            lots = ((det.get("ContractSubject") or {}).get("EntityLots") or [])
+            rd["requirements"] = "; ".join(
+                [n for n in names if n][:12]
+                + ([f"{len(lots)} lots"] if lots else []))
+            est = (det.get("ContractSubject") or {}).get("EstimatedValue")
+            if est and not rd["estimated_value"]:
+                rd["estimated_value"] = str(est)
+            time.sleep(0.3)
+        except Exception as e:
+            print(f"[live] dossier {rd['process_number']} failed: {e}", file=sys.stderr)
+    # Final-round bidders from the award notice detail.
+    try:
+        page = client.grid("Services/AcceptanceNotifications.asmx/GetGridData",
+                           {**_ACPP_DISC, "ProcessNumber": final["process_number"]},
+                           _ACPP_COLS, 9, 0, 5)
+        hit = next((n for n in page.get("data") or []
+                    if n.get("ProcessNumber") == final["process_number"]), None)
+        if hit and hit.get("Id"):
+            det = client.detail("Dossie/GetNotificationForAcppDetails",
+                                {"entityId": hit["Id"]})
+            info = det.get("Information") or {}
+            offerers = info.get("VendorOfferers") or []
+            names = [str(o.get("VendorName") or o.get("Name") or "")
+                     for o in offerers if isinstance(o, dict)]
+            names = [n for n in names if n]
+            if names:
+                final["bidders"] = names
+            final["source_url"] = (ESPP_BASE + "PublicAccess/home.aspx#/dossie-acpp/"
+                                   + str(hit["Id"]))
+    except Exception as e:
+        print(f"[live] award detail {final['process_number']} failed: {e}", file=sys.stderr)
+    for rd in rounds + [final]:
+        rd.pop("_notice_id", None)
+        rd.pop("_cancel_id", None)
+    return rounds + [final]
+
+
+def live_rounds_by_process(rows):
+    """Automatic cancelled->republished timelines for single-bidder rows."""
+    client = EsppClient()
+    cancellations = fetch_live_cancellations(client, CANCEL_MONTHS)
+    matched = match_republications(rows, cancellations)
+    print(f"[live] {len(matched)} single-bidder contracts follow a cancelled "
+          f"round of the same purchase")
+    by_process = {}
+    # Enrich the highest-value candidates with bidders/requirements.
+    ranked = sorted(matched.items(),
+                    key=lambda kv: -next((r.get("value") or 0) for r in rows
+                                         if id(r) == kv[0]))
+    row_by_id = {id(r): r for r in rows}
+    for rank, (row_id, cancelled_rounds) in enumerate(ranked):
+        row = row_by_id[row_id]
+        if rank < LIVE_DETAIL_MAX:
+            rounds = enrich_rounds(client, row, cancelled_rounds)
+        else:
+            final = {"case_id": cancelled_rounds[0]["case_id"],
+                     "process_number": row.get("notice_id") or "",
+                     "authority": row.get("authority") or "",
+                     "subject": row.get("subject") or "", "published": "",
+                     "deadline": "", "outcome": "awarded", "cancel_reason": "",
+                     "bidders": [row["contractor"]] if row.get("contractor") else [],
+                     "winner": row.get("contractor") or "",
+                     "estimated_value": str(row.get("estimated_value") or ""),
+                     "procedure": row.get("procedure") or "", "requirements": "",
+                     "source_url": ESPP_BASE + "PublicAccess/home.aspx#/notices"}
+            rounds = [{k: v for k, v in r.items() if not k.startswith("_")}
+                      for r in cancelled_rounds] + [final]
+        if row.get("notice_id"):
+            by_process[row["notice_id"]] = rounds
+    return by_process
+
+
 def detect_flags(row, medians, history, registry):
     flags = []
     if row.get("bidders") is not None and row["bidders"] == 1:
@@ -494,7 +983,7 @@ def detect_flags(row, medians, history, registry):
 
     proc = (row.get("procedure") or "").lower()
     # A negotiated procedure alone is not proof that no notice was published.
-    no_notice_terms = ("без објавување", "без објавен", "without publication",
+    no_notice_terms = ("без објавување", "без претходно објавување", "без објавен", "without publication",
                        "without a notice", "no publication")
     if any(term in proc for term in no_notice_terms):
         flags.append({"id": "negotiated_no_pub"})
@@ -537,6 +1026,12 @@ def risk_score(flags):
         weight = WEIGHTS.get(flag["id"], 0)
         if flag["id"] in ("price_above", "annex_increase"):
             weight = min(weight + max(0, (flag.get("p", 0) - 20)) // 5, weight + 10)
+        elif flag["id"] == "republished_single":
+            # 1 cancelled round = 30, each extra cancelled round +5, cap 40.
+            weight = min(25 + 5 * max(1, flag.get("p", 1)), 40)
+        elif flag["id"] == "repeat_single":
+            # 1 earlier competitive procedure = 15, cap 25.
+            weight = min(10 + 5 * max(1, flag.get("p", 1)), 25)
         flag["points"] = weight
         score += weight
     return min(score, 100)
@@ -664,12 +1159,21 @@ def build_company_index(feed):
             "id": "co-" + __import__("hashlib").sha256(key.encode("utf-8")).hexdigest()[:16],
             "name": name, "contracts_count": 0, "total_recorded_value": 0,
             "institutions": set(), "owners": {}, "owner_statuses": {}, "contracts": [],
+            "first_date": None, "last_date": None, "undated": 0,
         })
         # Keep the longest supplied display name, without attempting fuzzy merges.
         if len(name) > len(company["name"]):
             company["name"] = name
         company["contracts_count"] += 1
         company["total_recorded_value"] += int(item.get("value") or 0)
+        signed = parse_date(item.get("contract_date") or item.get("awarded"))
+        if signed:
+            if company["first_date"] is None or signed < company["first_date"]:
+                company["first_date"] = signed
+            if company["last_date"] is None or signed > company["last_date"]:
+                company["last_date"] = signed
+        else:
+            company["undated"] += 1
         if item.get("authority"):
             company["institutions"].add(item["authority"])
         contract = {
@@ -713,6 +1217,12 @@ def build_company_index(feed):
             "id": company["id"], "name": company["name"],
             "contracts_count": company["contracts_count"],
             "total_recorded_value": company["total_recorded_value"],
+            # The count and the value above cover exactly the contracts
+            # signed between these two dates (plus undated rows, counted
+            # separately). The UI must always show them together.
+            "first_contract_date": company["first_date"].strftime("%d.%m.%Y") if company["first_date"] else "",
+            "last_contract_date": company["last_date"].strftime("%d.%m.%Y") if company["last_date"] else "",
+            "undated_contracts_count": company["undated"],
             "institutions_count": len(company["institutions"]),
             "institutions": sorted(company["institutions"]),
             "owners": sorted(company["owners"].values(), key=str.casefold),
@@ -721,7 +1231,12 @@ def build_company_index(feed):
             "contracts": company["contracts"][:12],
         })
     result.sort(key=lambda c: (-c["contracts_count"], c["name"].casefold()))
+    all_dates = [parse_date(i.get("contract_date") or i.get("awarded")) for i in feed]
+    all_dates = [d for d in all_dates if d]
     return {
+        "dataset_contracts_count": len(feed),
+        "dataset_first_contract_date": min(all_dates).strftime("%d.%m.%Y") if all_dates else "",
+        "dataset_last_contract_date": max(all_dates).strftime("%d.%m.%Y") if all_dates else "",
         "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         "company_count": len(result),
         "companies_with_owner_data": sum(1 for c in result if c["owners"]),
@@ -732,6 +1247,7 @@ def build_company_index(feed):
             "ownership_matching": "Exact normalized owner-name matches only; same-name matches are leads for verification, not proof that the entries refer to the same natural person.",
             "source_scope": "Only beneficial-owner names supplied in records whose source status indicates beneficial-owner information is present are included.",
             "value_metric": "Sum of recorded contract values in the source rows; it is not a verified payment total and may reflect the export's row/lot structure.",
+            "period_metric": "contracts_count and total_recorded_value cover only contracts in this dataset signed from first_contract_date to last_contract_date (undated rows, if any, are counted in undated_contracts_count). They are not lifetime totals for the company.",
         },
     }
 
@@ -746,14 +1262,20 @@ def main():
     seen_ids = {}
     repeats = repeat_history(rows)
     rounds_by_process = load_rounds()
+    if ESPP_LIVE:
+        try:
+            for proc, rounds in live_rounds_by_process(rows).items():
+                rounds_by_process.setdefault(proc, rounds)
+        except Exception as e:
+            print(f"[live] republication matching failed: {e}", file=sys.stderr)
     for index, row in enumerate(rows):
         flags = detect_flags(row, medians, history, registry)
-        group, earlier = repeats.get(id(row), (None, 0))
+        group, earlier, competitive = repeats.get(id(row), (None, 0, 0))
         cancelled = [r for r in rounds_by_process.get(row.get("notice_id"), []) if r["outcome"] == "cancelled"]
         if row.get("bidders") == 1 and cancelled:
             flags.append({"id": "republished_single", "p": len(cancelled), "points": WEIGHTS["republished_single"]})
         if row.get("bidders") == 1 and earlier:
-            flags.append({"id": "repeat_single", "p": earlier, "points": WEIGHTS["repeat_single"]})
+            flags.append({"id": "repeat_single", "p": earlier, "q": competitive, "points": WEIGHTS["repeat_single"]})
         base_id = row["id"] or f"ESPP-ROW-{index + 1:06d}"
         seen_ids[base_id] = seen_ids.get(base_id, 0) + 1
         unique_id = base_id if seen_ids[base_id] == 1 else f"{base_id}#{seen_ids[base_id]}"
@@ -792,7 +1314,10 @@ def main():
             "group_bid": row["group_bid"],
             "flags": flags,
             "repeat_group": group,
-            "rounds": rounds_by_process.get(row.get("notice_id")) if row.get("bidders") == 1 else None,
+            "rounds": rounds_by_process.get(row.get("notice_id")) if row.get("bidders") == 1 and cancelled else None,
+            "republication": (republication_summary(
+                rounds_by_process.get(row.get("notice_id")), row.get("contractor"))
+                if row.get("bidders") == 1 and cancelled else None),
             "risk": risk_score(flags),
             "evidence_coverage": evidence_coverage(row),
             "source_url": row["url"],
@@ -825,12 +1350,16 @@ def main():
     with open(temp_out, "w", encoding="utf-8") as f:
         json.dump(feed, f, ensure_ascii=False, separators=(",", ":"))
     os.replace(temp_out, FEED_OUT)
+    with open(FEED_OUT, "rb") as src, gzip.open(FEED_OUT + ".gz", "wb") as dst:
+        dst.write(src.read())
     company_index = build_company_index(feed)
     os.makedirs(os.path.dirname(os.path.abspath(COMPANY_OUT)), exist_ok=True)
     company_temp = COMPANY_OUT + ".tmp"
     with open(company_temp, "w", encoding="utf-8") as f:
         json.dump(company_index, f, ensure_ascii=False, separators=(",", ":"))
     os.replace(company_temp, COMPANY_OUT)
+    with open(COMPANY_OUT, "rb") as src, gzip.open(COMPANY_OUT + ".gz", "wb") as dst:
+        dst.write(src.read())
     print(f"[publish] {company_index['company_count']} companies → {COMPANY_OUT} "
           f"({company_index['companies_with_owner_data']} with owner data; "
           f"{company_index['shared_owner_name_groups']} exact-name shared-owner groups)")

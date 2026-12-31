@@ -105,6 +105,9 @@ ul.flags b{font-family:'IBM Plex Mono',monospace;font-size:12px}
 .owner-chip{display:inline-block;background:var(--denarsoft);border:1px solid #CFC8EE;color:#3A3277;border-radius:6px;padding:5px 8px;margin:3px;font-size:12px}
 .network-link{border:1px solid #E7D5A7;background:#FBF6E9;border-radius:8px;padding:10px 12px;margin:8px 0;font-size:13px}
 .network-link .node{font-weight:600;color:var(--denar)}
+.period-note{background:#FBF6E9;border:1px solid #E7D5A7;border-radius:8px;padding:10px 12px;font-size:13px;line-height:1.55;margin:12px 0}
+.period-note b{color:var(--amber)}
+.company-stat span strong{color:var(--ink);font-size:11.5px}
 .method-note{background:#F2F3F0;border:1px solid var(--line);border-radius:8px;padding:10px 12px;font-size:12px;line-height:1.55;color:var(--mid);margin:12px 0}
 .small-action{border:1px solid var(--line);background:#fff;color:var(--denar);border-radius:6px;padding:7px 10px;font-family:inherit;font-size:12px;font-weight:600;cursor:pointer;margin-top:8px}
 footer{margin-top:22px;font-size:11.5px;color:var(--mid);
@@ -258,7 +261,7 @@ const summOf = (c,l) => c.summary&&(c.summary[l]||c.summary.mk||c.summary.en);
 const tmpl = (c,l) => {
   const t=T[l];
   return t.lead(institutionOf(c),fmt(c.value),c.contractor,subjOf(c,l))
-    +(c.flags&&c.flags.length?" "+c.flags.map(f=>t.fl[f.id]?t.fl[f.id](f.p):"").join(" "):"");
+    +(c.flags&&c.flags.length?" "+c.flags.map(f=>t.fl[f.id]?t.fl[f.id](f.p,f.q):"").join(" "):"");
 };
 
 /* ============ rendering ============ */
@@ -302,27 +305,62 @@ function renderFeed(){
         <div class="chips">${chipsOf(c)}</div>
       </div>${stamp(c.risk,false)}</div>`).join("");
 }
-const RL={mk:{chip:"Повторена набавка",msg:p=>`Претходни постапки со повеќе понудувачи или ист единствен добитник: ${p}.`,title:"Историја на оваа набавка",proc:"Постапки",firms:"Различни добитници",est:"проценка",note:"Ист орган, предмет и CPV. Податоците не ги покажуваат губитниците, поништените постапки ни измените во техничките барања. Ова е сигнал за проверка, не доказ.",period:"Договори склучени од {a} до {b}. Вредноста е збир на овие договори.",changed:"Променето од претходната постапка"},
- sq:{chip:"Blerje e përsëritur",msg:p=>`Procedura të mëparshme me më shumë ofertues ose me të njëjtin fitues të vetëm: ${p}.`,title:"Historiku i kësaj blerjeje",proc:"Procedura",firms:"Fitues të ndryshëm",est:"vlerësimi",note:"I njëjti institucion, lëndë dhe CPV. Të dhënat nuk tregojnë humbësit, procedurat e anuluara apo ndryshimet teknike. Sinjal për verifikim, jo provë.",period:"Kontrata të nënshkruara nga {a} deri më {b}. Vlera është shuma e tyre.",changed:"Ndryshuar nga procedura e mëparshme"},
- en:{chip:"Repeat, one bidder",msg:p=>`Earlier procedures with several bidders or the same sole winner: ${p}.`,title:"History of this purchase",proc:"Procedures",firms:"Different winners",est:"estimate",note:"Same institution, subject and CPV. The data does not show losing bidders, cancelled tenders or changes to technical requirements. A signal to check, not proof.",period:"Contracts signed from {a} to {b}. The value is the sum of these contracts.",changed:"Changed since previous procedure"}};
+const RL={mk:{chip:"Конкуренцијата исчезнала",msg:(p,q)=>q?`Истата набавка порано имала конкуренција во ${q} постапка/и, а сега има само еден понудувач. Проверете во ЕСЈН дали меѓу нив имало поништени објави.`:`Истата фирма ја добила истата набавка како единствен понудувач во ${p} претходна/и постапка/и. Проверете во ЕСЈН дали меѓу нив имало поништени објави.`,title:"Претходни доделувања на истата набавка",proc:"Постапки",firms:"Различни добитници",est:"проценка",note:"Ист орган и ист предмет на набавка. Оваа база содржи само доделени договори: не ги покажува поништените објави, компаниите што понудиле и изгубиле, ниту измените во условите. Затоа ова е сигнал да се провери досието во ЕСЈН, не доказ дека тендерот бил скроен за некого.",period:"Договори склучени од {a} до {b}. Вредноста е збир на овие договори.",changed:"Променето од претходната постапка"},
+ sq:{chip:"Konkurrenca u zhduk",msg:(p,q)=>q?`E njëjta blerje më parë ka pasur konkurrencë në ${q} procedurë/a, tani vetëm një ofertues. Kontrolloni në SEPP nëse ka pasur shpallje të anuluara.`:`E njëjta firmë e ka fituar të njëjtën blerje si ofertues i vetëm në ${p} procedurë/a të mëparshme. Kontrolloni në SEPP për shpallje të anuluara.`,title:"Dhënjet e mëparshme të së njëjtës blerje",proc:"Procedura",firms:"Fitues të ndryshëm",est:"vlerësimi",note:"I njëjti institucion dhe e njëjta lëndë. Kjo bazë përmban vetëm kontrata të dhëna: nuk tregon shpalljet e anuluara, kompanitë që ofertuan dhe humbën, as ndryshimet e kushteve. Sinjal për të kontrolluar dosjen në SEPP, jo provë.",period:"Kontrata të nënshkruara nga {a} deri më {b}. Vlera është shuma e tyre.",changed:"Ndryshuar nga procedura e mëparshme"},
+ en:{chip:"Competition disappeared",msg:(p,q)=>q?`This same purchase had competition in ${q} earlier procedure(s); now there is only one bidder. Check ESPP for cancelled publications in between.`:`The same company won this same purchase as the only bidder in ${p} earlier procedure(s). Check ESPP for cancelled publications in between.`,title:"Earlier awards of this same purchase",proc:"Procedures",firms:"Different winners",est:"estimate",note:"Same institution and same subject. This dataset contains awarded contracts only: it does not show cancelled publications, companies that bid and lost, or changes to requirements. A signal to check the ESPP dossier, not proof the tender was tailored.",period:"Contracts signed from {a} to {b}. The value is the sum of these contracts.",changed:"Changed since previous procedure"}};
 for(const k in RL){T[k].chip.repeat_single=RL[k].chip;T[k].fl.repeat_single=RL[k].msg;}
 function periodText(list){const d=list.map(x=>x.date).filter(dateNum).sort((a,b)=>dateNum(a)-dateNum(b));return d.length?RL[S.lang].period.replace("{a}",d[0]).replace("{b}",d[d.length-1]):"";}
-const RR={mk:{chip:"Повторно објавен",msg:p=>`Затворен без добитник ${p} пати, потоа еден понудувач.`,title:"Објави на тендерот",bid:"Понудиле",reason:"Причина",req:"Услови",est:"Проценка",days:"Денови за понуди",gone:"Понудиле порано, не во последната објава",ch:"Изменето",cancelled:"поништен",awarded:"доделен",src:"извор",all:"Сите договори"},
- sq:{chip:"I rishpallur",msg:p=>`U mbyll pa fitues ${p} herë, pastaj një ofertues.`,title:"Shpalljet e tenderit",bid:"Ofertuan",reason:"Arsyeja",req:"Kushtet",est:"Vlerësimi",days:"Ditë për oferta",gone:"Ofertuan më parë, jo në shpalljen e fundit",ch:"Ndryshuar",cancelled:"anuluar",awarded:"dhënë",src:"burimi",all:"Të gjitha kontratat"},
- en:{chip:"Republished",msg:p=>`Closed without a winner ${p} time(s), then only one bidder.`,title:"Publications of this tender",bid:"Bid",reason:"Reason",req:"Requirements",est:"Estimate",days:"Days to bid",gone:"Bid earlier, absent from the final round",ch:"Changed",cancelled:"cancelled",awarded:"awarded",src:"source",all:"All contracts"}};
+const RR={mk:{chip:"Поништен, па 1 понудувач",msg:p=>`Тендерот бил затворен без добитник ${p} пат/пати и повторно објавен, а на крај се јавил само еден понудувач и го добил договорот.`,title:"Објави на тендерот: поништувања и повторно објавување",bid:"Понудиле",reason:"Причина",req:"Услови",est:"Проценка",days:"Денови за понуди",gone:"Понудиле порано, не во последната објава",ch:"Изменето",cancelled:"поништен",awarded:"доделен",src:"извор",all:"Сите договори"},
+ sq:{chip:"I anuluar, pastaj 1 ofertues",msg:p=>`Tenderi u mbyll pa fitues ${p} herë dhe u rishpall, në fund vetëm një ofertues e fitoi kontratën.`,title:"Shpalljet e tenderit: anulime dhe rishpallje",bid:"Ofertuan",reason:"Arsyeja",req:"Kushtet",est:"Vlerësimi",days:"Ditë për oferta",gone:"Ofertuan më parë, jo në shpalljen e fundit",ch:"Ndryshuar",cancelled:"anuluar",awarded:"dhënë",src:"burimi",all:"Të gjitha kontratat"},
+ en:{chip:"Cancelled, then 1 bidder",msg:p=>`The tender was closed without a winner ${p} time(s) and republished; in the end only one bidder remained and won the contract.`,title:"Tender publications: cancellations and republication",bid:"Bid",reason:"Reason",req:"Requirements",est:"Estimate",days:"Days to bid",gone:"Bid earlier, absent from the final round",ch:"Changed",cancelled:"cancelled",awarded:"awarded",src:"source",all:"All contracts"}};
 for(const k in RR){T[k].chip.republished_single=RR[k].chip;T[k].fl.republished_single=RR[k].msg;}
+
+const PD={
+ mk:{total:"Вкупно договори",signed:(a,b)=>`склучени од ${a} до ${b}`,valueSum:(a,b)=>`збир на договорите склучени од ${a} до ${b}`,
+  note:(a,b)=>`Овие вкупни бројки се однесуваат <b>само на договорите во оваа база склучени од ${a} до ${b}</b>. Не се вкупност за целото работење на компанијата.`,
+  dataset:(n,a,b)=>`Базата содржи <b>${n} договори склучени од ${a} до ${b}</b>. Секоја компанија подолу покажува свој период — бројот на договори и вредноста секогаш се однесуваат на тој период.`,
+  card:(n,a,b)=>`${n} договори склучени од ${a} до ${b}`,same:"ист период",
+  undated:n=>`Вклучени се и ${n} договори без датум на склучување.`,
+  roundsHead:(pub,canc)=>`Објавен <b>${pub} пати</b> · затворен без добитник <b>${canc} пат/пати</b> · на крај <b>1 понудувач</b>, кој го добил договорот.`,
+  roundsNote:"Проверете: зошто бил поништен секој пат, кои компании понудиле порано и зошто не се јавиле на крај, и што се променило во условите, проценката или рокот. Можни се и невини објаснувања (променет буџет, пазар, рокови) — ова е причина за проверка, не доказ дека тендерот бил скроен за добитникот.",
+  recent:(n,a,b)=>`Од нив ${n} се склучени во ${a}–${b}.`,noBidders:"понудувачите не се објавени во изворот",winner:"Добитник",earlierBidders:"Понудувачи во поранешните објави",finalBidders:"Понудувачи во последната објава",noChange:"Без евидентирана промена на услови, проценка, постапка или рок."},
+ sq:{total:"Kontrata gjithsej",signed:(a,b)=>`të nënshkruara nga ${a} deri më ${b}`,valueSum:(a,b)=>`shuma e kontratave të nënshkruara nga ${a} deri më ${b}`,
+  note:(a,b)=>`Këto shifra totale kanë të bëjnë <b>vetëm me kontratat në këtë bazë të nënshkruara nga ${a} deri më ${b}</b>. Nuk janë totali i gjithë veprimtarisë së kompanisë.`,
+  dataset:(n,a,b)=>`Baza përmban <b>${n} kontrata të nënshkruara nga ${a} deri më ${b}</b>. Çdo kompani më poshtë tregon periudhën e vet — numri i kontratave dhe vlera i përkasin gjithmonë asaj periudhe.`,
+  card:(n,a,b)=>`${n} kontrata të nënshkruara nga ${a} deri më ${b}`,same:"e njëjta periudhë",
+  undated:n=>`Përfshihen edhe ${n} kontrata pa datë nënshkrimi.`,
+  roundsHead:(pub,canc)=>`I shpallur <b>${pub} herë</b> · i mbyllur pa fitues <b>${canc} herë</b> · në fund <b>1 ofertues</b>, i cili e fitoi kontratën.`,
+  roundsNote:"Kontrolloni: pse u anulua çdo herë, cilat kompani ofertuan më parë dhe pse nuk u paraqitën në fund, dhe çfarë ndryshoi në kushte, vlerësim ose afat. Ka edhe shpjegime të pafajshme (buxhet, treg, afate) — arsye për verifikim, jo provë se tenderi u përshtat për fituesin.",
+  recent:(n,a,b)=>`Prej tyre ${n} janë nënshkruar në ${a}–${b}.`,noBidders:"ofertuesit nuk janë publikuar në burim",winner:"Fituesi",earlierBidders:"Ofertuesit në shpalljet e mëparshme",finalBidders:"Ofertuesit në shpalljen e fundit",noChange:"Pa ndryshim të regjistruar të kushteve, vlerësimit, procedurës ose afatit."},
+ en:{total:"Total contracts",signed:(a,b)=>`signed from ${a} to ${b}`,valueSum:(a,b)=>`sum of the contracts signed from ${a} to ${b}`,
+  note:(a,b)=>`These totals cover <b>only the contracts in this dataset signed from ${a} to ${b}</b>. They are not lifetime totals for the company.`,
+  dataset:(n,a,b)=>`The dataset contains <b>${n} contracts signed from ${a} to ${b}</b>. Each company below shows its own period — its contract count and value always refer to that period.`,
+  card:(n,a,b)=>`${n} contracts signed from ${a} to ${b}`,same:"same period",
+  undated:n=>`Also includes ${n} contracts with no signing date.`,
+  roundsHead:(pub,canc)=>`Published <b>${pub} times</b> · closed without a winner <b>${canc} time(s)</b> · in the end <b>1 bidder</b>, who won the contract.`,
+  roundsNote:"Check: why it was cancelled each time, which companies bid earlier and why they were absent at the end, and what changed in the requirements, estimate or deadline. Innocent explanations exist (budget, market, deadlines) — a reason to investigate, not proof the tender was tailored for the winner.",
+  recent:(n,a,b)=>`Of those, ${n} were signed in ${a}–${b}.`,noBidders:"bidders not published in the source",winner:"Winner",earlierBidders:"Bidders in the earlier publications",finalBidders:"Bidders in the final publication",noChange:"No recorded change to requirements, estimate, procedure or deadline."}};
+function companyPeriod(c){
+  if(c && c.first_contract_date && c.last_contract_date) return [c.first_contract_date,c.last_contract_date];
+  const v=periodOf(c?c.name:null); const parts=v?v.split(" – "):[];
+  return parts.length===2?parts:["",""];
+}
 function daysOpen(r){const d=s=>{const p=String(s||"").split(".");return Date.UTC(p[2],p[1]-1,p[0]);};const n=(d(r.deadline)-d(r.published))/864e5;return Number.isFinite(n)?n:"—";}
 function roundsHtml(c){
-  if(!c.rounds)return "";
-  const L=RR[S.lang];let prev=null;
+  if(!c.rounds||!c.rounds.length)return "";
+  const L=RR[S.lang],D=PD[S.lang],sum=c.republication||{};
+  const cancelled=c.rounds.filter(r=>r.outcome==="cancelled").length;
   const last=c.rounds[c.rounds.length-1].bidders.map(companyKey);
-  const gone=[...new Set(c.rounds.slice(0,-1).flatMap(r=>r.bidders).filter(n=>!last.includes(companyKey(n))))];
+  const gone=sum.disappeared_bidders||[...new Set(c.rounds.slice(0,-1).flatMap(r=>r.bidders).filter(n=>!last.includes(companyKey(n))))];
+  let prev=null;
   const items=c.rounds.map((r,i)=>{
-    const diff=prev?[[L.req,prev.requirements,r.requirements],[L.est,prev.estimated_value,r.estimated_value],[L.days,daysOpen(prev),daysOpen(r)]].filter(x=>x[1]!==x[2]).map(x=>`${x[0]}: ${x[1]||"—"} → ${x[2]||"—"}`):[];
+    const diff=prev?[[L.req,prev.requirements,r.requirements],[L.est,prev.estimated_value,r.estimated_value],[T[S.lang].procedureName,prev.procedure,r.procedure],["Subject",prev.subject,r.subject],[L.days,daysOpen(prev),daysOpen(r)]].filter(x=>String(x[1]??"")!==String(x[2]??"")).map(x=>`${x[0]}: ${x[1]||"—"} → ${x[2]||"—"}`):[];
     prev=r;
     const url=/^https:\/\//.test(r.source_url||"")?` · <a href="${esc(r.source_url)}" target="_blank" rel="noopener">${L.src}</a>`:"";
-    return `<div class="company-card"><b>${i+1}. ${esc(r.published)} · ${esc(r.process_number)} · ${esc(L[r.outcome]||r.outcome)}</b><div class="company-meta">${L.bid} (${r.bidders.length}): ${esc(r.bidders.join(", ")||"—")}${r.cancel_reason?"<br>"+L.reason+": "+esc(r.cancel_reason):""}${diff.length?"<br><i>"+L.ch+": "+esc(diff.join("; "))+"</i>":""}${url}</div></div>`;}).join("");
-  return `<h3 class="sec">${L.title}</h3>${items}${gone.length?`<div class="company-meta">${L.gone}: ${esc(gone.join(", "))}</div>`:""}`;
+    return `<div class="company-card"><b>${i+1}. ${esc(r.published||r.cancelled_on||"")}${r.deadline?" → "+esc(r.deadline):""}${r.cancelled_on&&r.published?" · ✕ "+esc(r.cancelled_on):""} · ${esc(r.process_number)} · ${esc(L[r.outcome]||r.outcome)}</b><div class="company-meta">${r.bidders.length?L.bid+" ("+r.bidders.length+"): "+esc(r.bidders.join(", ")):D.noBidders}${r.winner?"<br>"+D.winner+": "+esc(r.winner):""}${r.cancel_reason?"<br>"+L.reason+": "+esc(r.cancel_reason):""}${i>0?"<br><i>"+(diff.length?L.ch+": "+esc(diff.join("; ")):D.noChange)+"</i>":""}${url}</div></div>`;}).join("");
+  return `<h3 class="sec">${L.title}</h3><div class="period-note">${D.roundsHead(c.rounds.length,cancelled)}<br>${D.roundsNote}</div>${items}`
+    +(sum.earlier_bidders&&sum.earlier_bidders.length?`<div class="company-meta">${D.earlierBidders}: ${esc(sum.earlier_bidders.join(", "))}<br>${D.finalBidders}: ${esc((sum.final_bidders||[]).join(", ")||"—")}</div>`:"")
+    +(gone.length?`<div class="company-meta" style="margin-top:6px"><b>${L.gone}: ${esc(gone.join(", "))}</b></div>`:"");
 }
 let periods=null,periodsFrom=null;
 function periodOf(name){
@@ -334,14 +372,26 @@ function periodOf(name){
 }
 function historyHtml(c){
   if(!c.repeat_group||Number(c.bidders)!==1)return "";
-  const L=RL[S.lang],t=T[S.lang],rows=S.data.filter(x=>x.repeat_group===c.repeat_group).sort((a,b)=>dateNum(a.contract_date)-dateNum(b.contract_date));
-  const procs=new Set(rows.map(x=>x.notice_id)).size,firms=new Set(rows.map(x=>x.contractor)).size;
-  let prev=null;
-  const items=rows.map(x=>{
-    const diff=prev&&prev.notice_id!==x.notice_id?[["procedure_name",t.procedureName],["estimated_value",t.estimated],["duration","⏱"],["bidders",t.bidders],["contractor",t.contractor]].filter(f=>String(prev[f[0]]??"")!==String(x[f[0]]??"")).map(f=>`${f[1]}: ${prev[f[0]]??"—"} → ${x[f[0]]??"—"}`):[];
-    prev=x;
-    return `<div class="company-card" onclick="openCase(${S.data.indexOf(x)})"><b>${esc(x.contract_date)} · ${esc(x.notice_id)}${x===c?" ◀":""}</b><div class="company-meta">${esc(x.contractor)} · ${t.bidders}: ${x.bidders??"—"} · ${fmt(x.value)} ${t.denars} · ${L.est}: ${fmt(x.estimated_value)}<br>${esc(x.procedure_name||"")}${diff.length?"<br><i>"+L.changed+": "+esc(diff.join("; "))+"</i>":""}</div></div>`;}).join("");
-  return `<h3 class="sec">${L.title}</h3><div class="company-meta">${L.proc}: ${procs} · ${L.firms}: ${firms}. ${L.note}</div>${items}`;
+  const L=RL[S.lang],t=T[S.lang],rows=S.data.filter(x=>x.repeat_group===c.repeat_group);
+  const byProc={};
+  rows.forEach(x=>{(byProc[x.notice_id]=byProc[x.notice_id]||[]).push(x);});
+  const procs=Object.entries(byProc).map(([pid,rs])=>({
+    pid,rs,date:rs.map(x=>x.contract_date).sort((a,b)=>dateNum(a)-dateNum(b))[0],
+    winners:[...new Set(rs.map(x=>x.contractor).filter(Boolean))],
+    offers:rs.map(x=>x.bidders).filter(v=>v!=null),
+    total:rs.reduce((a,x)=>a+(x.value||0),0),
+    est:(rs.find(x=>x.estimated_value!=null)||{}).estimated_value,
+    proc:(rs[0]||{}).procedure_name||"",current:rs.includes(c)
+  })).sort((a,b)=>dateNum(a.date)-dateNum(b.date));
+  const shown=procs.slice(-8); let prev=procs[procs.length-shown.length-1]||null;
+  const items=shown.map(pr=>{
+    const maxOff=pr.offers.length?Math.max(...pr.offers):null;
+    const diff=prev?[[t.procedureName,prev.proc,pr.proc],[t.estimated,prev.est,pr.est],[t.bidders+" (max)",prev.offers.length?Math.max(...prev.offers):null,maxOff]].filter(f=>String(f[1]??"")!==String(f[2]??"")).map(f=>`${f[0]}: ${f[1]??"—"} → ${f[2]??"—"}`):[];
+    prev=pr;
+    const wins=pr.winners.slice(0,4).join(", ")+(pr.winners.length>4?` +${pr.winners.length-4}`:"");
+    return `<div class="company-card"><b>${esc(pr.date)} · ${esc(pr.pid)}${pr.current?" ◀":""}</b><div class="company-meta">${L.firms}: ${pr.winners.length} — ${esc(wins)}<br>${t.bidders}: ${pr.offers.length?Math.min(...pr.offers)+"–"+maxOff:"—"} · ${fmt(pr.total)} ${t.denars} · ${L.est}: ${pr.est!=null?fmt(pr.est):"—"}<br>${esc(pr.proc)}${diff.length?"<br><i>"+L.changed+": "+esc(diff.join("; "))+"</i>":""}</div></div>`;}).join("");
+  const firms=new Set(rows.map(x=>x.contractor)).size;
+  return `<h3 class="sec">${L.title}</h3><div class="company-meta">${L.proc}: ${procs.length} · ${L.firms}: ${firms}. ${L.note}${procs.length>shown.length?` (${shown.length}/${procs.length})`:""}</div>${items}`;
 }
 function renderCase(){
   const c=S.data[S.open], t=T[S.lang], l=S.lang;
@@ -369,7 +419,7 @@ function renderCase(){
       <div class="summ">${esc(ai||tmpl(c,l))}</div>
       <h3 class="sec">${t.indicators}</h3>
       ${c.flags&&c.flags.length
-        ?`<ul class="flags">${c.flags.map(f=>`<li><b>${esc(t.chip[f.id]||f.id)}</b> — ${esc(t.fl[f.id]?t.fl[f.id](f.p):"")} <small>(+${Number(f.points)||0} ${t.points})</small></li>`).join("")}</ul>`
+        ?`<ul class="flags">${c.flags.map(f=>`<li><b>${esc(t.chip[f.id]||f.id)}</b> — ${esc(t.fl[f.id]?t.fl[f.id](f.p,f.q):"")} <small>(+${Number(f.points)||0} ${t.points})</small></li>`).join("")}</ul>`
         :`<p style="font-size:13.5px;color:var(--green);margin:6px 0 16px">${t.noInd}</p>`}
       ${roundsHtml(c)}
       ${historyHtml(c)}
@@ -398,11 +448,24 @@ function renderRank(){
       <div class="bar"><div style="width:${r.avg}%;background:${rc(r.avg)}"></div></div>
     </div>`).join("")}</div>`;
 }
+
+async function fetchJsonGz(url){
+  try{
+    const r=await fetch(url+".gz?t="+Date.now());
+    if(r.ok && window.DecompressionStream){
+      const text=await new Response(r.body.pipeThrough(new DecompressionStream("gzip"))).text();
+      return JSON.parse(text);
+    }
+  }catch(e){console.warn("gzip feed unavailable, falling back",e);}
+  const r=await fetch(url+"?t="+Date.now());
+  if(!r.ok)throw new Error("fetch failed "+url);
+  return r.json();
+}
 function loadCompanies(){
   if(S.companiesLoaded||S.companiesLoading)return;
   S.companiesLoading=true;
-  fetch("site/companies.json?t="+Date.now()).then(r=>r.ok?r.json():Promise.reject(new Error("Company data unavailable")))
-    .then(j=>{if(j&&Array.isArray(j.companies)){S.companies=j.companies;S.companyMethodology=j.methodology||{};S.companiesLoaded=true;}else throw new Error("Invalid company index");})
+  fetchJsonGz("site/companies.json")
+    .then(j=>{if(j&&Array.isArray(j.companies)){S.companies=j.companies;S.companyMethodology=j.methodology||{};S.datasetPeriod=[j.dataset_first_contract_date||'',j.dataset_last_contract_date||''];S.datasetCount=j.dataset_contracts_count||0;S.companiesLoaded=true;}else throw new Error("Invalid company index");})
     .catch(err=>{console.warn("Company intelligence data could not be loaded.",err);S.companyLoadError=true;})
     .finally(()=>{S.companiesLoading=false;if(S.tab==="companies")renderCompanies();});
 }
@@ -433,21 +496,21 @@ function renderCompanies(){
     const linksHtml=related.length?related.map(r=>`<div class="network-link"><div class="company-meta">${esc(selected.name)}</div><div class="node">↕ ${esc(r.owner)}</div><div class="company-meta">↕ ${esc(r.company_name)}</div><button class="small-action" onclick="openCompany('${esc(r.company_id)}')">${t.companiesTitle} →</button></div>`).join(""):`<p class="company-meta">${t.noLinks}</p>`;
     $("view").innerHTML=`<button class="back" onclick="backCompanies()">${t.companyBack}</button>
       <div class="panel"><div class="tid">COMPANY PROFILE</div><h2 class="serif" style="font-size:21px;line-height:1.35">${esc(selected.name)}</h2>
-      <div class="company-stats"><div class="company-stat"><b>${fmt(selected.contracts_count)}</b><span>${t.contractsCount}<br>${periodOf(selected.name)}</span></div><div class="company-stat"><b>${fmt(selected.institutions_count)}</b><span>${t.institutionsCount}</span></div><div class="company-stat"><b>${fmt(selected.total_recorded_value)}</b><span>${t.recordedValue} (${t.denars})<br>${periodOf(selected.name)}</span></div></div>
-      <div class="company-meta" style="margin-bottom:12px">${periodText(all_)}</div>
+      ${(()=>{const [a,b]=companyPeriod(selected),D=PD[S.lang];return a?`<div class="period-note">📅 ${D.note(a,b)}${selected.undated_contracts_count?" "+D.undated(selected.undated_contracts_count):""}</div>`:"";})()}
+      <div class="company-stats"><div class="company-stat"><b>${fmt(selected.contracts_count)}</b><span>${PD[S.lang].total}<br><strong>${(()=>{const [a,b]=companyPeriod(selected);return a?PD[S.lang].signed(a,b):"";})()}</strong></span></div><div class="company-stat"><b>${fmt(selected.institutions_count)}</b><span>${t.institutionsCount}</span></div><div class="company-stat"><b>${fmt(selected.total_recorded_value)}</b><span>${t.recordedValue} (${t.denars})<br><strong>${(()=>{const [a,b]=companyPeriod(selected);return a?PD[S.lang].valueSum(a,b):"";})()}</strong></span></div></div>
       <h3 class="sec">${t.ownersTitle}</h3><div style="margin:7px 0 6px">${ownerHtml}</div><div class="company-meta" style="margin-bottom:16px">${statusHtml}</div>
       <h3 class="sec">${t.sharedTitle}</h3><div style="margin:7px 0 16px">${linksHtml}</div>
       <h3 class="sec">${L.title} (${all_.length})</h3>${rows||'<p class="company-meta">—</p>'}${nav}
-      <div class="method-note"><b>${t.methodology}</b><br>${esc(S.companyMethodology?.company_identity||'')}<br>${esc(S.companyMethodology?.ownership_matching||'')}<br>${esc(S.companyMethodology?.value_metric||'')}</div>
+      <div class="method-note"><b>${t.methodology}</b><br>${esc(S.companyMethodology?.company_identity||'')}<br>${esc(S.companyMethodology?.ownership_matching||'')}<br>${esc(S.companyMethodology?.value_metric||'')}<br>${esc(S.companyMethodology?.period_metric||'')}</div>
       </div>`;
     return;
   }
   const q=S.companyQuery.trim().toLocaleLowerCase();
   const filtered=all.filter(c=>!q||c.name.toLocaleLowerCase().includes(q)||(c.owners||[]).some(o=>o.toLocaleLowerCase().includes(q)));
   $("view").innerHTML=`<div class="panel"><h2 class="serif" style="font-size:20px;margin-bottom:5px">${t.companiesTitle}</h2>
-    <div class="company-meta" style="margin-bottom:12px">${all.length.toLocaleString()} ${t.companyCount} · ${S.companies.filter(c=>(c.shared_owner_links||[]).length).length} with recorded owner-name links<br>${RR[S.lang].all}: ${periodOf(null)}</div>
+    <div class="period-note">📅 ${(()=>{const a=(S.datasetPeriod||[])[0]||companyPeriod(null)[0],b=(S.datasetPeriod||[])[1]||companyPeriod(null)[1];if(!a)return "";const yrs=S.data.map(x=>Number((x.contract_date||"").slice(-4))).filter(Boolean),my=Math.max(...yrs),recent=S.data.filter(x=>Number((x.contract_date||"").slice(-4))>=my-1).length;return PD[S.lang].dataset(fmt(S.datasetCount||S.data.length),a,b)+" "+PD[S.lang].recent(fmt(recent),my-1,my);})()}<br>${all.length.toLocaleString()} ${t.companyCount} · ${S.companies.filter(c=>(c.shared_owner_links||[]).length).length} with recorded owner-name links</div>
     <input class="company-search" type="search" placeholder="${esc(t.companySearch)}" value="${esc(S.companyQuery)}" oninput="searchCompanies(this.value)" style="width:100%;padding:11px;border:1px solid var(--line);border-radius:8px;font:inherit">
-    ${filtered.slice((S.listPage-1)*PER,S.listPage*PER).map(c=>`<div class="company-card" onclick="openCompany('${esc(c.id)}')"><h3>${esc(c.name)}</h3><div class="company-meta">${fmt(c.contracts_count)} ${t.contractsCount} · ${fmt(c.institutions_count)} ${t.institutionsCount} · ${fmt(c.total_recorded_value)} ${t.denars} · ${periodOf(c.name)}</div><div class="chips" style="margin-top:7px"><span class="chip">${(c.owners||[]).length} owner names</span>${(c.shared_owner_links||[]).length?`<span class="chip">${(c.shared_owner_links||[]).length} links</span>`:''}</div></div>`).join("")}
+    ${filtered.slice((S.listPage-1)*PER,S.listPage*PER).map(c=>`<div class="company-card" onclick="openCompany('${esc(c.id)}')"><h3>${esc(c.name)}</h3><div class="company-meta">${(()=>{const [a,b]=companyPeriod(c);return a?PD[S.lang].card(fmt(c.contracts_count),a,b):fmt(c.contracts_count)+" "+t.contractsCount;})()}<br>${fmt(c.total_recorded_value)} ${t.denars} (${PD[S.lang].same}) · ${fmt(c.institutions_count)} ${t.institutionsCount}</div><div class="chips" style="margin-top:7px"><span class="chip">${(c.owners||[]).length} owner names</span>${(c.shared_owner_links||[]).length?`<span class="chip">${(c.shared_owner_links||[]).length} links</span>`:''}</div></div>`).join("")}
     ${pager(filtered.length,S.listPage,"goList")}
     ${filtered.length===0?`<p class="company-meta">No matching companies.</p>`:''}
     <div class="method-note"><b>${t.methodology}</b><br>${esc(S.companyMethodology?.company_identity||'')}<br>${esc(S.companyMethodology?.ownership_matching||'')}</div>
@@ -523,7 +586,7 @@ async function copyDossier(){
     `${t.coverage}: ${c.evidence_coverage==null?"—":c.evidence_coverage+"%"}`,
     "",
     t.indicators,
-    ...(c.flags||[]).map(f=>`- ${t.chip[f.id]||f.id}: ${t.fl[f.id]?t.fl[f.id](f.p):""} (+${Number(f.points)||0} ${t.points})`),
+    ...(c.flags||[]).map(f=>`- ${t.chip[f.id]||f.id}: ${t.fl[f.id]?t.fl[f.id](f.p,f.q):""} (+${Number(f.points)||0} ${t.points})`),
     "",
     c.source_url?`URL: ${c.source_url}`:`Source dataset: ${c.source_dataset||"ESPP / e-набавки — Contracts.csv"}`,
     "",
@@ -555,8 +618,7 @@ async function copyDossier(){
 }
 /* ============ load the live feed ============ */
 render();
-fetch("site/feed.json?t="+Date.now())
-  .then(r=>r.ok?r.json():Promise.reject())
+fetchJsonGz("site/feed.json")
   .then(j=>{
     if(Array.isArray(j)&&j.length&&j[0].id&&typeof j[0].risk==="number"){
       S.data=j; S.live=true; S.open=null; render();

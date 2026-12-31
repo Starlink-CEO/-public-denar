@@ -101,3 +101,113 @@ Important data limitations are intentionally visible in the UI:
 
 The workflow must publish and commit both generated files. It sets `COMPANY_OUT` to
 `site/companies.json` and stages both JSON files before pushing the daily update.
+
+## Contract-count / recorded-value period (fixed)
+
+`contracts_count` and `total_recorded_value` for a company cover **only the
+contracts in this dataset signed from `first_contract_date` to
+`last_contract_date`** (undated rows, if any, are in
+`undated_contracts_count`). They are not lifetime totals. The company
+profile, the company list and the dataset header now always show that
+from–to period next to both numbers, in Macedonian, Albanian and English.
+`companies.json` also carries `dataset_first_contract_date`,
+`dataset_last_contract_date` and `dataset_contracts_count`.
+
+## Republication / competition-disappeared indicators
+
+Two different indicators — do not confuse them:
+
+1. **`republished_single` (verified, +30, +5 per extra cancelled round,
+   cap 40)** — the tender was published, closed **without a winner**,
+   republished, and in the end only one bidder remained and won. This
+   needs data the awarded-contracts export does **not** contain:
+   cancelled procedures, losing bidders and tender requirements.
+   It therefore fires only from `data/Rounds.csv` (or `ROUNDS_CSV`),
+   one row per publication of the same case:
+
+   ```
+   case_id;process_number;authority;subject;published;deadline;outcome;cancel_reason;bidders;winner;estimated_value;procedure;requirements;source_url
+   case-1;01234/2026;Општина X;Гориво;01.01.2026;20.01.2026;cancelled;reason from ESPP;Firm A|Firm B|Firm C;;1000000;Отворена постапка;requirements as published;https://e-nabavki.gov.mk/...
+   case-1;02345/2026;Општина X;Гориво;01.02.2026;10.02.2026;awarded;;Firm A;Firm A;1100000;Отворена постапка;changed requirements;https://e-nabavki.gov.mk/...
+   ```
+
+   `outcome` accepts `cancelled`/`поништен` and `awarded`/`доделен`;
+   `bidders` lists every company that bid in that round, separated by `|`.
+   The app then shows the full timeline: publication count, cancellations,
+   who bid each round, who bid earlier but was absent at the end, the
+   cancellation reasons, and what changed between rounds (requirements,
+   estimate, procedure, subject, days to bid). Populate rows only from
+   ESPP notice/dossier records and keep `source_url` on every row.
+   An empty `Rounds.csv` (header only) means this indicator correctly
+   never fires — it must not be guessed from awarded contracts.
+
+2. **`repeat_single` — "Competition disappeared" (+15, cap 25)** — from
+   awarded contracts alone: the same institution bought the same subject
+   in an earlier procedure (within 3 years) with competition, and now
+   there is only one bidder. The contract page lists those earlier
+   procedures (winners, bidder counts, values, estimate/procedure
+   changes) and tells the reader to check ESPP for cancelled
+   publications in between. This is a lead for checking, **not** proof
+   a tender was tailored for the winner; budget, market and deadline
+   explanations are shown in the UI text.
+
+### Where the Rounds data lives in ESPP (checked 31.12.2026, no login)
+
+- **Cancellations are public:** Известувања → Поништување на постапки
+  (`#/cancelations`) — filter by authority, procedure type, notice
+  number, cancellation reason and date; the list itself shows the
+  reason, and each detail page adds subject, whole-procedure vs lot,
+  additional free-text reason and a document download.
+- **All bidders are partly public:** the award notice
+  (`#/notifications-for-acpp` → detail) lists every bidder by name,
+  the number of bids, and highest/lowest bid (not each loser's price).
+  Tender documentation/technical specs are in the notice dossier
+  documents section; no opening minutes/evaluation report was seen.
+- **No CSV/Excel export** was visible on the notices, cancellations or
+  award lists; "Отворени податоци" is an aggregate Power BI dashboard,
+  not row-level records. Filling `Rounds.csv` at scale therefore means
+  collecting dossier pages case by case (start from the 185
+  "competition disappeared" contracts), unless a row-level dataset is
+  obtained from the Public Procurement Bureau / data.gov.mk.
+- **Linking republications:** ESPP gives no "previous notice" pointer;
+  a republished tender gets a new notice number and dossier ID.
+  Match rounds by authority + subject (+ CPV/lots) and chronology —
+  subjects sometimes literally say "(втор пат)" / second time. The
+  notice number links one publication to its own cancellation/award.
+
+## Live connection to e-nabavki (no big CSV upload)
+
+With `ESPP_LIVE=1` the pipeline connects directly to the public
+e-nabavki.gov.mk area (no login) — the same endpoints its own web app
+uses, checked 31.12.2026:
+
+- **Contracts:** `Services/Contracts.asmx/GenerateCsvFile` +
+  `DownloadCsvFile` — the official Contracts.csv export, generated in
+  quarterly chunks for the last `LIVE_MONTHS` (default 18). You no
+  longer upload a ~19–25 MB `Contracts.csv` to GitHub; the daily
+  workflow fetches it and commits only the generated feed.
+- **Cancelled tenders + reasons:** `Services/Cancelations.asmx/GetGridData`
+  (paged, newest first, last `CANCEL_MONTHS`, default LIVE_MONTHS+12).
+- **Republication matching:** a single-bidder contract is matched to
+  earlier cancelled rounds of the same purchase (same authority +
+  normalized subject, cancellation within 12 months before the
+  contract, no intervening award of the same purchase). This fires
+  the `republished_single` indicator automatically with the real
+  cancellation reasons and source links.
+- **Details for the top `LIVE_DETAIL_MAX` (default 40) matched cases
+  by value:** notice publication/deadline per round
+  (`Services/Notices.asmx/GetGridData`), requirement fingerprint from
+  each notice dossier (`Dossie/GetDossieForEntity`), and final-round
+  bidder names from the award notice
+  (`Dossie/GetNotificationForAcppDetails`).
+- Requests are sequential with pauses (once-a-day sync). If ESPP is
+  unreachable or changes, the pipeline falls back to the bundled CSV
+  and logs it. Manual `data/Rounds.csv` rows still take precedence.
+- `feed.json.gz` / `companies.json.gz` are published alongside the
+  JSON and the app loads the gzip version first (much smaller
+  download on phones), falling back to plain JSON.
+
+GitHub web upload limit (~25 MB) therefore only applies to the small
+code files. Upload the code, then run the **daily-feed** workflow
+manually once (Actions → daily-feed → Run workflow); it fetches live
+data and commits the feed itself.
