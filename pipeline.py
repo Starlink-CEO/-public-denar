@@ -115,6 +115,8 @@ COLUMN_MAP = {
 # risk weights per indicator (sum capped at 100)
 WEIGHTS = {
     "single_bidder": 25,
+    "republished_single": 30,  # closed without winner, republished, one bidder
+    "repeat_single": 15,    # same purchase bought before, now one bidder
     "new_company": 20,
     "price_above": 25,      # scaled by severity
     "same_owner": 30,
@@ -423,6 +425,68 @@ def winner_history(rows):
     return counts
 
 
+def repeat_key(row):
+    """Same institution + same subject (years ignored) + same CPV code."""
+    text = re.sub(r"\b20\d\d\b", " ", (row.get("subject") or "").casefold())
+    text = " ".join(re.findall(r"\w+", text))
+    who = (row.get("authority") or "").casefold().strip()
+    return (who, text, (row.get("cpv") or "")[:8]) if who and text else None
+
+
+def repeat_history(rows):
+    """Map id(row) -> (group number, count of relevant earlier procedures)."""
+    groups = {}
+    for row in rows:
+        key = repeat_key(row)
+        if key and row.get("notice_id") and row.get("contract_date"):
+            groups.setdefault(key, []).append(row)
+    result = {}
+    for number, items in enumerate(groups.values(), 1):
+        procs = {}
+        for r in items:
+            procs.setdefault(r["notice_id"], []).append(r)
+        if len(procs) < 2:
+            continue
+        for r in items:
+            earlier = 0
+            for pid, old in procs.items():
+                if pid == r["notice_id"] or max(o["contract_date"] for o in old) >= r["contract_date"]:
+                    continue
+                competed = any((o.get("bidders") or 0) >= 2 for o in old)
+                same = any(o.get("bidders") == 1 and o.get("contractor") == r.get("contractor") for o in old)
+                earlier += bool(competed or same)
+            result[id(r)] = (number, earlier)
+    return result
+
+
+def load_rounds(path=None):
+    """data/Rounds.csv: one line per publication of a tender.
+    Returns {process_number: earlier and awarded rounds of the same case}."""
+    path = path or os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "Rounds.csv")
+    if not os.path.isfile(path):
+        return {}
+    with open(path, encoding="utf-8-sig", newline="") as f:
+        head = f.readline()
+        f.seek(0)
+        lines = list(csv.DictReader(f, delimiter=";" if ";" in head else ","))
+    cases = {}
+    for line in lines:
+        r = {k: (v or "").strip() for k, v in line.items() if k}
+        day = parse_date(r.get("published"))
+        if r.get("case_id") and day:
+            r["bidders"] = [n.strip() for n in r.get("bidders", "").split("|") if n.strip()]
+            r["outcome"] = r.get("outcome", "").lower()
+            cases.setdefault(r["case_id"], []).append((day, r))
+    result = {}
+    for items in cases.values():
+        ordered = [r for _, r in sorted(items, key=lambda x: x[0])]
+        for i, r in enumerate(ordered):
+            earlier = ordered[:i]
+            if r["outcome"] == "awarded" and any(e["outcome"] == "cancelled" for e in earlier):
+                result[r["process_number"]] = ordered[:i + 1]
+    return result
+
+
 def detect_flags(row, medians, history, registry):
     flags = []
     if row.get("bidders") is not None and row["bidders"] == 1:
@@ -680,8 +744,16 @@ def main():
 
     feed = []
     seen_ids = {}
+    repeats = repeat_history(rows)
+    rounds_by_process = load_rounds()
     for index, row in enumerate(rows):
         flags = detect_flags(row, medians, history, registry)
+        group, earlier = repeats.get(id(row), (None, 0))
+        cancelled = [r for r in rounds_by_process.get(row.get("notice_id"), []) if r["outcome"] == "cancelled"]
+        if row.get("bidders") == 1 and cancelled:
+            flags.append({"id": "republished_single", "p": len(cancelled), "points": WEIGHTS["republished_single"]})
+        if row.get("bidders") == 1 and earlier:
+            flags.append({"id": "repeat_single", "p": earlier, "points": WEIGHTS["repeat_single"]})
         base_id = row["id"] or f"ESPP-ROW-{index + 1:06d}"
         seen_ids[base_id] = seen_ids.get(base_id, 0) + 1
         unique_id = base_id if seen_ids[base_id] == 1 else f"{base_id}#{seen_ids[base_id]}"
@@ -719,6 +791,8 @@ def main():
             "group_procurement": row["group_procurement"],
             "group_bid": row["group_bid"],
             "flags": flags,
+            "repeat_group": group,
+            "rounds": rounds_by_process.get(row.get("notice_id")) if row.get("bidders") == 1 else None,
             "risk": risk_score(flags),
             "evidence_coverage": evidence_coverage(row),
             "source_url": row["url"],

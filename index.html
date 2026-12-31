@@ -302,6 +302,47 @@ function renderFeed(){
         <div class="chips">${chipsOf(c)}</div>
       </div>${stamp(c.risk,false)}</div>`).join("");
 }
+const RL={mk:{chip:"Повторена набавка",msg:p=>`Претходни постапки со повеќе понудувачи или ист единствен добитник: ${p}.`,title:"Историја на оваа набавка",proc:"Постапки",firms:"Различни добитници",est:"проценка",note:"Ист орган, предмет и CPV. Податоците не ги покажуваат губитниците, поништените постапки ни измените во техничките барања. Ова е сигнал за проверка, не доказ.",period:"Договори склучени од {a} до {b}. Вредноста е збир на овие договори.",changed:"Променето од претходната постапка"},
+ sq:{chip:"Blerje e përsëritur",msg:p=>`Procedura të mëparshme me më shumë ofertues ose me të njëjtin fitues të vetëm: ${p}.`,title:"Historiku i kësaj blerjeje",proc:"Procedura",firms:"Fitues të ndryshëm",est:"vlerësimi",note:"I njëjti institucion, lëndë dhe CPV. Të dhënat nuk tregojnë humbësit, procedurat e anuluara apo ndryshimet teknike. Sinjal për verifikim, jo provë.",period:"Kontrata të nënshkruara nga {a} deri më {b}. Vlera është shuma e tyre.",changed:"Ndryshuar nga procedura e mëparshme"},
+ en:{chip:"Repeat, one bidder",msg:p=>`Earlier procedures with several bidders or the same sole winner: ${p}.`,title:"History of this purchase",proc:"Procedures",firms:"Different winners",est:"estimate",note:"Same institution, subject and CPV. The data does not show losing bidders, cancelled tenders or changes to technical requirements. A signal to check, not proof.",period:"Contracts signed from {a} to {b}. The value is the sum of these contracts.",changed:"Changed since previous procedure"}};
+for(const k in RL){T[k].chip.repeat_single=RL[k].chip;T[k].fl.repeat_single=RL[k].msg;}
+function periodText(list){const d=list.map(x=>x.date).filter(dateNum).sort((a,b)=>dateNum(a)-dateNum(b));return d.length?RL[S.lang].period.replace("{a}",d[0]).replace("{b}",d[d.length-1]):"";}
+const RR={mk:{chip:"Повторно објавен",msg:p=>`Затворен без добитник ${p} пати, потоа еден понудувач.`,title:"Објави на тендерот",bid:"Понудиле",reason:"Причина",req:"Услови",est:"Проценка",days:"Денови за понуди",gone:"Понудиле порано, не во последната објава",ch:"Изменето",cancelled:"поништен",awarded:"доделен",src:"извор",all:"Сите договори"},
+ sq:{chip:"I rishpallur",msg:p=>`U mbyll pa fitues ${p} herë, pastaj një ofertues.`,title:"Shpalljet e tenderit",bid:"Ofertuan",reason:"Arsyeja",req:"Kushtet",est:"Vlerësimi",days:"Ditë për oferta",gone:"Ofertuan më parë, jo në shpalljen e fundit",ch:"Ndryshuar",cancelled:"anuluar",awarded:"dhënë",src:"burimi",all:"Të gjitha kontratat"},
+ en:{chip:"Republished",msg:p=>`Closed without a winner ${p} time(s), then only one bidder.`,title:"Publications of this tender",bid:"Bid",reason:"Reason",req:"Requirements",est:"Estimate",days:"Days to bid",gone:"Bid earlier, absent from the final round",ch:"Changed",cancelled:"cancelled",awarded:"awarded",src:"source",all:"All contracts"}};
+for(const k in RR){T[k].chip.republished_single=RR[k].chip;T[k].fl.republished_single=RR[k].msg;}
+function daysOpen(r){const d=s=>{const p=String(s||"").split(".");return Date.UTC(p[2],p[1]-1,p[0]);};const n=(d(r.deadline)-d(r.published))/864e5;return Number.isFinite(n)?n:"—";}
+function roundsHtml(c){
+  if(!c.rounds)return "";
+  const L=RR[S.lang];let prev=null;
+  const last=c.rounds[c.rounds.length-1].bidders.map(companyKey);
+  const gone=[...new Set(c.rounds.slice(0,-1).flatMap(r=>r.bidders).filter(n=>!last.includes(companyKey(n))))];
+  const items=c.rounds.map((r,i)=>{
+    const diff=prev?[[L.req,prev.requirements,r.requirements],[L.est,prev.estimated_value,r.estimated_value],[L.days,daysOpen(prev),daysOpen(r)]].filter(x=>x[1]!==x[2]).map(x=>`${x[0]}: ${x[1]||"—"} → ${x[2]||"—"}`):[];
+    prev=r;
+    const url=/^https:\/\//.test(r.source_url||"")?` · <a href="${esc(r.source_url)}" target="_blank" rel="noopener">${L.src}</a>`:"";
+    return `<div class="company-card"><b>${i+1}. ${esc(r.published)} · ${esc(r.process_number)} · ${esc(L[r.outcome]||r.outcome)}</b><div class="company-meta">${L.bid} (${r.bidders.length}): ${esc(r.bidders.join(", ")||"—")}${r.cancel_reason?"<br>"+L.reason+": "+esc(r.cancel_reason):""}${diff.length?"<br><i>"+L.ch+": "+esc(diff.join("; "))+"</i>":""}${url}</div></div>`;}).join("");
+  return `<h3 class="sec">${L.title}</h3>${items}${gone.length?`<div class="company-meta">${L.gone}: ${esc(gone.join(", "))}</div>`:""}`;
+}
+let periods=null,periodsFrom=null;
+function periodOf(name){
+  if(periodsFrom!==S.data){periodsFrom=S.data;periods=new Map();
+    for(const x of S.data){const d=x.contract_date;if(!dateNum(d))continue;
+      for(const k of [companyKey(x.contractor),""]){const v=periods.get(k)||[d,d];if(dateNum(d)<dateNum(v[0]))v[0]=d;if(dateNum(d)>dateNum(v[1]))v[1]=d;periods.set(k,v);}}}
+  const v=S.live&&periods.get(name===null?"":companyKey(name));
+  return v?v[0]+" – "+v[1]:"";
+}
+function historyHtml(c){
+  if(!c.repeat_group||Number(c.bidders)!==1)return "";
+  const L=RL[S.lang],t=T[S.lang],rows=S.data.filter(x=>x.repeat_group===c.repeat_group).sort((a,b)=>dateNum(a.contract_date)-dateNum(b.contract_date));
+  const procs=new Set(rows.map(x=>x.notice_id)).size,firms=new Set(rows.map(x=>x.contractor)).size;
+  let prev=null;
+  const items=rows.map(x=>{
+    const diff=prev&&prev.notice_id!==x.notice_id?[["procedure_name",t.procedureName],["estimated_value",t.estimated],["duration","⏱"],["bidders",t.bidders],["contractor",t.contractor]].filter(f=>String(prev[f[0]]??"")!==String(x[f[0]]??"")).map(f=>`${f[1]}: ${prev[f[0]]??"—"} → ${x[f[0]]??"—"}`):[];
+    prev=x;
+    return `<div class="company-card" onclick="openCase(${S.data.indexOf(x)})"><b>${esc(x.contract_date)} · ${esc(x.notice_id)}${x===c?" ◀":""}</b><div class="company-meta">${esc(x.contractor)} · ${t.bidders}: ${x.bidders??"—"} · ${fmt(x.value)} ${t.denars} · ${L.est}: ${fmt(x.estimated_value)}<br>${esc(x.procedure_name||"")}${diff.length?"<br><i>"+L.changed+": "+esc(diff.join("; "))+"</i>":""}</div></div>`;}).join("");
+  return `<h3 class="sec">${L.title}</h3><div class="company-meta">${L.proc}: ${procs} · ${L.firms}: ${firms}. ${L.note}</div>${items}`;
+}
 function renderCase(){
   const c=S.data[S.open], t=T[S.lang], l=S.lang;
   const ai=summOf(c,l);
@@ -330,6 +371,8 @@ function renderCase(){
       ${c.flags&&c.flags.length
         ?`<ul class="flags">${c.flags.map(f=>`<li><b>${esc(t.chip[f.id]||f.id)}</b> — ${esc(t.fl[f.id]?t.fl[f.id](f.p):"")} <small>(+${Number(f.points)||0} ${t.points})</small></li>`).join("")}</ul>`
         :`<p style="font-size:13.5px;color:var(--green);margin:6px 0 16px">${t.noInd}</p>`}
+      ${roundsHtml(c)}
+      ${historyHtml(c)}
       <h3 class="sec">${t.facts}</h3>
       <div class="facts">${rows.map(r=>`<div class="row"><span>${r[0]}</span><span>${esc(r[1])}</span></div>`).join("")}</div>
       <h3 class="sec">${t.sources}</h3>
@@ -390,7 +433,8 @@ function renderCompanies(){
     const linksHtml=related.length?related.map(r=>`<div class="network-link"><div class="company-meta">${esc(selected.name)}</div><div class="node">↕ ${esc(r.owner)}</div><div class="company-meta">↕ ${esc(r.company_name)}</div><button class="small-action" onclick="openCompany('${esc(r.company_id)}')">${t.companiesTitle} →</button></div>`).join(""):`<p class="company-meta">${t.noLinks}</p>`;
     $("view").innerHTML=`<button class="back" onclick="backCompanies()">${t.companyBack}</button>
       <div class="panel"><div class="tid">COMPANY PROFILE</div><h2 class="serif" style="font-size:21px;line-height:1.35">${esc(selected.name)}</h2>
-      <div class="company-stats"><div class="company-stat"><b>${fmt(selected.contracts_count)}</b><span>${t.contractsCount}</span></div><div class="company-stat"><b>${fmt(selected.institutions_count)}</b><span>${t.institutionsCount}</span></div><div class="company-stat"><b>${fmt(selected.total_recorded_value)}</b><span>${t.recordedValue} (${t.denars})</span></div></div>
+      <div class="company-stats"><div class="company-stat"><b>${fmt(selected.contracts_count)}</b><span>${t.contractsCount}<br>${periodOf(selected.name)}</span></div><div class="company-stat"><b>${fmt(selected.institutions_count)}</b><span>${t.institutionsCount}</span></div><div class="company-stat"><b>${fmt(selected.total_recorded_value)}</b><span>${t.recordedValue} (${t.denars})<br>${periodOf(selected.name)}</span></div></div>
+      <div class="company-meta" style="margin-bottom:12px">${periodText(all_)}</div>
       <h3 class="sec">${t.ownersTitle}</h3><div style="margin:7px 0 6px">${ownerHtml}</div><div class="company-meta" style="margin-bottom:16px">${statusHtml}</div>
       <h3 class="sec">${t.sharedTitle}</h3><div style="margin:7px 0 16px">${linksHtml}</div>
       <h3 class="sec">${L.title} (${all_.length})</h3>${rows||'<p class="company-meta">—</p>'}${nav}
@@ -401,9 +445,9 @@ function renderCompanies(){
   const q=S.companyQuery.trim().toLocaleLowerCase();
   const filtered=all.filter(c=>!q||c.name.toLocaleLowerCase().includes(q)||(c.owners||[]).some(o=>o.toLocaleLowerCase().includes(q)));
   $("view").innerHTML=`<div class="panel"><h2 class="serif" style="font-size:20px;margin-bottom:5px">${t.companiesTitle}</h2>
-    <div class="company-meta" style="margin-bottom:12px">${all.length.toLocaleString()} ${t.companyCount} · ${S.companies.filter(c=>(c.shared_owner_links||[]).length).length} with recorded owner-name links</div>
+    <div class="company-meta" style="margin-bottom:12px">${all.length.toLocaleString()} ${t.companyCount} · ${S.companies.filter(c=>(c.shared_owner_links||[]).length).length} with recorded owner-name links<br>${RR[S.lang].all}: ${periodOf(null)}</div>
     <input class="company-search" type="search" placeholder="${esc(t.companySearch)}" value="${esc(S.companyQuery)}" oninput="searchCompanies(this.value)" style="width:100%;padding:11px;border:1px solid var(--line);border-radius:8px;font:inherit">
-    ${filtered.slice((S.listPage-1)*PER,S.listPage*PER).map(c=>`<div class="company-card" onclick="openCompany('${esc(c.id)}')"><h3>${esc(c.name)}</h3><div class="company-meta">${fmt(c.contracts_count)} ${t.contractsCount} · ${fmt(c.institutions_count)} ${t.institutionsCount} · ${fmt(c.total_recorded_value)} ${t.denars}</div><div class="chips" style="margin-top:7px"><span class="chip">${(c.owners||[]).length} owner names</span>${(c.shared_owner_links||[]).length?`<span class="chip">${(c.shared_owner_links||[]).length} links</span>`:''}</div></div>`).join("")}
+    ${filtered.slice((S.listPage-1)*PER,S.listPage*PER).map(c=>`<div class="company-card" onclick="openCompany('${esc(c.id)}')"><h3>${esc(c.name)}</h3><div class="company-meta">${fmt(c.contracts_count)} ${t.contractsCount} · ${fmt(c.institutions_count)} ${t.institutionsCount} · ${fmt(c.total_recorded_value)} ${t.denars} · ${periodOf(c.name)}</div><div class="chips" style="margin-top:7px"><span class="chip">${(c.owners||[]).length} owner names</span>${(c.shared_owner_links||[]).length?`<span class="chip">${(c.shared_owner_links||[]).length} links</span>`:''}</div></div>`).join("")}
     ${pager(filtered.length,S.listPage,"goList")}
     ${filtered.length===0?`<p class="company-meta">No matching companies.</p>`:''}
     <div class="method-note"><b>${t.methodology}</b><br>${esc(S.companyMethodology?.company_identity||'')}<br>${esc(S.companyMethodology?.ownership_matching||'')}</div>
