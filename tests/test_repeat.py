@@ -178,3 +178,41 @@ class InvestigationTest(unittest.TestCase):
              "published": "01.04.2026", "deadline": "01.05.2026"},
         ]
         self.assertEqual(P.investigation_summary(rounds, "A")["level"], "review")
+
+
+class AntiCorruptionIndicatorsTest(unittest.TestCase):
+    def _row(self, **kw):
+        base = {"bidders": 1, "procedure": "отворена постапка", "value": 100,
+                "estimated_value": 100, "contractor": "Фирма ДОО",
+                "authority": "Општина X", "subject": "Набавка на опрема",
+                "contract_date": P.datetime(2026, 6, 1),
+                "beneficial_owners": "Име Презиме", "notice_id": "1/2026"}
+        base.update(kw)
+        return base
+
+    def test_price_flags(self):
+        flags = {f["id"] for f in P.detect_flags(
+            self._row(value=120, estimated_value=100), {}, {}, {})}
+        self.assertIn("above_estimate", flags)
+        flags = {f["id"] for f in P.detect_flags(
+            self._row(value=99, estimated_value=100), {}, {}, {})}
+        self.assertIn("price_at_estimate", flags)
+
+    def test_identical_bids_and_owner_opacity(self):
+        flags = {f["id"] for f in P.detect_flags(
+            self._row(bidders=3, highest_offer=50, lowest_offer=50,
+                      value=20_000_000, estimated_value=None,
+                      beneficial_owners=""), {}, {}, {})}
+        self.assertIn("identical_bids", flags)
+        self.assertIn("owner_opacity", flags)
+
+    def test_split_and_capture(self):
+        rows = [self._row(contract_date=P.datetime(2026, 6, d), value=100)
+                for d in (1, 5, 9)]
+        rows += [self._row(contractor="Друга ДОО", subject="Друго нешто",
+                           contract_date=P.datetime(2026, 7, d), value=10)
+                 for d in (1, 3)]
+        ctx = P.contextual_flags(rows)
+        ids = {f["id"] for v in ctx.values() for f in v}
+        self.assertIn("split_purchase", ids)
+        self.assertIn("authority_capture", ids)
