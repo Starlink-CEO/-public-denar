@@ -112,3 +112,22 @@ class LiveMatchTest(unittest.TestCase):
         self.assertEqual(len(chunks), 6)
         self.assertEqual(chunks[0][1], datetime(2026, 12, 31))
         self.assertLess(chunks[-1][0], datetime(2025, 7, 1))
+
+
+class ArchiveTest(unittest.TestCase):
+    def test_merge_archive_keeps_all_years(self):
+        import tempfile
+        old = P.ARCHIVE_DIR
+        P.ARCHIVE_DIR = tempfile.mkdtemp()
+        try:
+            def row(year, n):
+                return {"notice_id": f"{n}/{year}", "contract_number": str(n),
+                        "contractor": "X", "contract_date": datetime(year, 5, 1),
+                        "value": 10, "authority": "A", "subject": "S"}
+            P.merge_contract_archive([row(2015, 1), row(2026, 2)])
+            rows = P.merge_contract_archive([row(2026, 2), row(2026, 3)])
+            self.assertEqual(len(rows), 3)
+            self.assertEqual(sorted(r["contract_date"].year for r in rows),
+                             [2015, 2026, 2026])
+        finally:
+            P.ARCHIVE_DIR = old
