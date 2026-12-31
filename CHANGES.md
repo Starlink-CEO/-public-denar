@@ -81,3 +81,18 @@ feed. Removed date limits: BACKFILL mode fetches all years (contracts
 from 2010 quarterly + all cancellations) into data/archive/, daily
 runs merge incremental fetches, feed is partitioned by year with a
 year selector in the UI, company totals cover all years.
+
+## Investigative feature (31.12.2026, evening)
+Repeated Tender & Competition Reduction: confidence-scored matching
+(strong/possible/weak by subject similarity, same authority required,
+365-day retrospective, intervening-award chain break), investigation
+section in each dossier (history, competition, disappeared companies,
+material changes, first→final evolution comparison, days span, match
+confidence, low/review/elevated classification, neutral assessment in
+MK/SQ/EN). Statistics: signed-only recorded value with estimated
+fallbacks disclosed separately, undated disclosed. live-status.json
+diagnostics; year feeds published gz-only to keep the repo small.
+Note: the 19:39 backfill run produced 113,603 contracts (2023–2026
+full) but zero republished flags and no archive commit — consistent
+with live ESPP fetch failing in Actions and falling back to the
+ESPP_CSV_URL secret; live-status.json will now prove which source ran.

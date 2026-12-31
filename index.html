@@ -313,9 +313,9 @@ const RL={mk:{chip:"Конкуренцијата исчезнала",msg:(p,q)=>
  en:{chip:"Competition disappeared",msg:(p,q)=>q?`This same purchase had competition in ${q} earlier procedure(s); now there is only one bidder. Check ESPP for cancelled publications in between.`:`The same company won this same purchase as the only bidder in ${p} earlier procedure(s). Check ESPP for cancelled publications in between.`,title:"Earlier awards of this same purchase",proc:"Procedures",firms:"Different winners",est:"estimate",note:"Same institution and same subject. This dataset contains awarded contracts only: it does not show cancelled publications, companies that bid and lost, or changes to requirements. A signal to check the ESPP dossier, not proof the tender was tailored.",period:"Contracts signed from {a} to {b}. The value is the sum of these contracts.",changed:"Changed since previous procedure"}};
 for(const k in RL){T[k].chip.repeat_single=RL[k].chip;T[k].fl.repeat_single=RL[k].msg;}
 function periodText(list){const d=list.map(x=>x.date).filter(dateNum).sort((a,b)=>dateNum(a)-dateNum(b));return d.length?RL[S.lang].period.replace("{a}",d[0]).replace("{b}",d[d.length-1]):"";}
-const RR={mk:{chip:"Поништен, па 1 понудувач",msg:p=>`Тендерот бил затворен без добитник ${p} пат/пати и повторно објавен, а на крај се јавил само еден понудувач и го добил договорот.`,title:"Објави на тендерот: поништувања и повторно објавување",bid:"Понудиле",reason:"Причина",req:"Услови",est:"Проценка",days:"Денови за понуди",gone:"Понудиле порано, не во последната објава",ch:"Изменето",cancelled:"поништен",awarded:"доделен",src:"извор",all:"Сите договори"},
- sq:{chip:"I anuluar, pastaj 1 ofertues",msg:p=>`Tenderi u mbyll pa fitues ${p} herë dhe u rishpall, në fund vetëm një ofertues e fitoi kontratën.`,title:"Shpalljet e tenderit: anulime dhe rishpallje",bid:"Ofertuan",reason:"Arsyeja",req:"Kushtet",est:"Vlerësimi",days:"Ditë për oferta",gone:"Ofertuan më parë, jo në shpalljen e fundit",ch:"Ndryshuar",cancelled:"anuluar",awarded:"dhënë",src:"burimi",all:"Të gjitha kontratat"},
- en:{chip:"Cancelled, then 1 bidder",msg:p=>`The tender was closed without a winner ${p} time(s) and republished; in the end only one bidder remained and won the contract.`,title:"Tender publications: cancellations and republication",bid:"Bid",reason:"Reason",req:"Requirements",est:"Estimate",days:"Days to bid",gone:"Bid earlier, absent from the final round",ch:"Changed",cancelled:"cancelled",awarded:"awarded",src:"source",all:"All contracts"}};
+const RR={mk:{chip:"Повторен тендер и намалена конкуренција",msg:p=>`Тендерот бил затворен без добитник ${p} пат/пати и повторно објавен, а на крај се јавил само еден понудувач и го добил договорот.`,title:"Објави на тендерот: поништувања и повторно објавување",bid:"Понудиле",reason:"Причина",req:"Услови",est:"Проценка",days:"Денови за понуди",gone:"Понудиле порано, не во последната објава",ch:"Изменето",cancelled:"поништен",awarded:"доделен",src:"извор",all:"Сите договори"},
+ sq:{chip:"Tender i përsëritur dhe konkurrencë e reduktuar",msg:p=>`Tenderi u mbyll pa fitues ${p} herë dhe u rishpall, në fund vetëm një ofertues e fitoi kontratën.`,title:"Shpalljet e tenderit: anulime dhe rishpallje",bid:"Ofertuan",reason:"Arsyeja",req:"Kushtet",est:"Vlerësimi",days:"Ditë për oferta",gone:"Ofertuan më parë, jo në shpalljen e fundit",ch:"Ndryshuar",cancelled:"anuluar",awarded:"dhënë",src:"burimi",all:"Të gjitha kontratat"},
+ en:{chip:"Repeated tender & competition reduction",msg:p=>`The tender was closed without a winner ${p} time(s) and republished; in the end only one bidder remained and won the contract.`,title:"Tender publications: cancellations and republication",bid:"Bid",reason:"Reason",req:"Requirements",est:"Estimate",days:"Days to bid",gone:"Bid earlier, absent from the final round",ch:"Changed",cancelled:"cancelled",awarded:"awarded",src:"source",all:"All contracts"}};
 for(const k in RR){T[k].chip.republished_single=RR[k].chip;T[k].fl.republished_single=RR[k].msg;}
 
 const PD={
@@ -349,6 +349,27 @@ function companyPeriod(c){
   return parts.length===2?parts:["",""];
 }
 function daysOpen(r){const d=s=>{const p=String(s||"").split(".");return Date.UTC(p[2],p[1]-1,p[0]);};const n=(d(r.deadline)-d(r.published))/864e5;return Number.isFinite(n)?n:"—";}
+
+const INV={
+ mk:{title:"Истражување: повторен тендер и намалена конкуренција",pubs:"Поврзани објави",unsucc:"Неуспешни постапки",earlier:"Компании во поранешните објави",final:"Финален понудувач",days:"Денови од прва до финална објава",conf:"Сигурност на поврзувањето",strong:"силно",possible:"можно",weak:"слабо",level:{elevated:"Зголемен ризичен образец",review:"Потребна е проверка",low:"Ниска загриженост"},evo:"Еволуција на тендерот: прва → финална објава",req:"Услови",est:"Проценета вредност",open:"Денови за поднесување понуди",proc:"Постапка",changes:"Материјални промени",none:"нема евидентирани",assess:(e,u)=>`Конкуренцијата се намалила на еден финален понудувач по ${u} неуспешна/и постапка/и. Споредете ги промените во техничките спецификации, условите за квалификација и другите услови за да се утврди дали тие го објаснуваат намалувањето на конкуренцијата. Ова е образец за истражување, не наод за неправилност.`,estFallback:(n,v)=>`Вредноста погоре е збир само на потпишани цени. ${n} договори без потпишана цена (проценета вредност ${v}) не се вклучени во тој збир.`},
+ sq:{title:"Hetimi: tender i përsëritur dhe konkurrencë e reduktuar",pubs:"Shpallje të lidhura",unsucc:"Procedura të pasuksesshme",earlier:"Kompani në shpalljet e mëparshme",final:"Ofertuesi final",days:"Ditë nga shpallja e parë deri te finalja",conf:"Besueshmëria e lidhjes",strong:"e fortë",possible:"e mundshme",weak:"e dobët",level:{elevated:"Model rreziku i ngritur",review:"Kërkon rishikim",low:"Shqetësim i ulët"},evo:"Evolucioni i tenderit: shpallja e parë → finalja",req:"Kushtet",est:"Vlera e vlerësuar",open:"Ditë për dorëzimin e ofertave",proc:"Procedura",changes:"Ndryshime materiale",none:"asnjë e regjistruar",assess:(e,u)=>`Konkurrenca u reduktua në një ofertues final pas ${u} procedure/a të pasuksesshme. Krahasoni ndryshimet në specifikimet teknike, kriteret e kualifikimit dhe kushtet e tjera për të përcaktuar nëse ato e shpjegojnë reduktimin e konkurrencës. Ky është model për hetim, jo gjetje parregullsie.`,estFallback:(n,v)=>`Vlera më sipër është shuma vetëm e çmimeve të nënshkruara. ${n} kontrata pa çmim të nënshkruar (vlerë e vlerësuar ${v}) nuk përfshihen në atë shumë.`},
+ en:{title:"Investigation: repeated tender & competition reduction",pubs:"Related publications",unsucc:"Unsuccessful procedures",earlier:"Companies in earlier rounds",final:"Final bidder",days:"Days from first to final publication",conf:"Match confidence",strong:"strong",possible:"possible",weak:"weak",level:{elevated:"Elevated risk pattern",review:"Requires review",low:"Low concern"},evo:"Tender evolution: first → final publication",req:"Requirements",est:"Estimated value",open:"Days to submit bids",proc:"Procedure",changes:"Material changes",none:"none recorded",assess:(e,u)=>`Competition decreased to one final bidder after ${u} unsuccessful procedure(s). Compare the changes in technical specifications, qualification criteria and other tender conditions to determine whether they explain the reduction in competition. This is a pattern to investigate, not a finding of impropriety.`,estFallback:(n,v)=>`The value above sums signed prices only. ${n} contracts without a signed price (estimated value ${v}) are not included in that sum.`}};
+function investigationHtml(c){
+  const inv=c.investigation; if(!inv)return "";
+  const L=INV[S.lang],ev=inv.evolution||{},f=ev.first||{},z=ev.final||{};
+  const row=(label,a,b)=>`<div class="company-meta"><b>${label}:</b> ${esc(a||"—")} → ${esc(b||"—")}</div>`;
+  return `<h3 class="sec">${L.title}</h3>
+  <div class="period-note"><b>${esc(L.level[inv.level]||inv.level)}</b> · ${L.pubs}: <b>${inv.publications}</b> · ${L.unsucc}: <b>${inv.unsuccessful}</b> · ${L.final}: <b>${inv.final_bidders.length||1}</b>${inv.days_first_to_final!=null?` · ${L.days}: <b>${inv.days_first_to_final}</b>`:""}${inv.match_confidence?` · ${L.conf}: <b>${esc(L[inv.match_confidence]||inv.match_confidence)}</b>`:""}
+  ${inv.earlier_companies.length?`<br>${L.earlier}: ${esc(inv.earlier_companies.join(", "))}`:""}
+  ${inv.disappeared.length?`<br><b>${RR[S.lang].gone}: ${esc(inv.disappeared.join(", "))}</b>`:""}
+  <br>${L.assess(inv.earlier_companies.length,inv.unsuccessful)}</div>
+  <div class="company-card"><b>${L.evo}</b>
+  ${row(L.req,f.requirements,z.requirements)}
+  ${row(L.est,f.estimated_value,z.estimated_value)}
+  ${row(L.open,ev.first_days_open,ev.final_days_open)}
+  ${row(L.proc,f.procedure,z.procedure)}
+  <div class="company-meta"><b>${L.changes}:</b> ${esc((inv.material_changes||[]).join(", ")||L.none)}</div></div>`;
+}
 function roundsHtml(c){
   if(!c.rounds||!c.rounds.length)return "";
   const L=RR[S.lang],D=PD[S.lang],sum=c.republication||{};
@@ -424,7 +445,7 @@ function renderCase(){
       ${c.flags&&c.flags.length
         ?`<ul class="flags">${c.flags.map(f=>`<li><b>${esc(t.chip[f.id]||f.id)}</b> — ${esc(t.fl[f.id]?t.fl[f.id](f.p,f.q):"")} <small>(+${Number(f.points)||0} ${t.points})</small></li>`).join("")}</ul>`
         :`<p style="font-size:13.5px;color:var(--green);margin:6px 0 16px">${t.noInd}</p>`}
-      ${roundsHtml(c)}
+      ${investigationHtml(c)}${roundsHtml(c)}
       ${historyHtml(c)}
       <h3 class="sec">${t.facts}</h3>
       <div class="facts">${rows.map(r=>`<div class="row"><span>${r[0]}</span><span>${esc(r[1])}</span></div>`).join("")}</div>
@@ -505,7 +526,7 @@ function renderCompanies(){
     const linksHtml=related.length?related.map(r=>`<div class="network-link"><div class="company-meta">${esc(selected.name)}</div><div class="node">↕ ${esc(r.owner)}</div><div class="company-meta">↕ ${esc(r.company_name)}</div><button class="small-action" onclick="openCompany('${esc(r.company_id)}')">${t.companiesTitle} →</button></div>`).join(""):`<p class="company-meta">${t.noLinks}</p>`;
     $("view").innerHTML=`<button class="back" onclick="backCompanies()">${t.companyBack}</button>
       <div class="panel"><div class="tid">COMPANY PROFILE</div><h2 class="serif" style="font-size:21px;line-height:1.35">${esc(selected.name)}</h2>
-      ${(()=>{const [a,b]=companyPeriod(selected),D=PD[S.lang];return a?`<div class="period-note">📅 ${D.note(a,b)}${selected.undated_contracts_count?" "+D.undated(selected.undated_contracts_count):""}</div>`:"";})()}
+      ${(()=>{const [a,b]=companyPeriod(selected),D=PD[S.lang];return a?`<div class="period-note">📅 ${D.note(a,b)}${selected.undated_contracts_count?" "+D.undated(selected.undated_contracts_count):""}${selected.estimated_fallback_count?"<br>"+INV[S.lang].estFallback(fmt(selected.estimated_fallback_count),fmt(selected.estimated_fallback_value)):""}</div>`:"";})()}
       <div class="company-stats"><div class="company-stat"><b>${fmt(selected.contracts_count)}</b><span>${PD[S.lang].total}<br><strong>${(()=>{const [a,b]=companyPeriod(selected);return a?PD[S.lang].signed(a,b):"";})()}</strong></span></div><div class="company-stat"><b>${fmt(selected.institutions_count)}</b><span>${t.institutionsCount}</span></div><div class="company-stat"><b>${fmt(selected.total_recorded_value)}</b><span>${t.recordedValue} (${t.denars})<br><strong>${(()=>{const [a,b]=companyPeriod(selected);return a?PD[S.lang].valueSum(a,b):"";})()}</strong></span></div></div>
       <h3 class="sec">${t.ownersTitle}</h3><div style="margin:7px 0 6px">${ownerHtml}</div><div class="company-meta" style="margin-bottom:16px">${statusHtml}</div>
       <h3 class="sec">${t.sharedTitle}</h3><div style="margin:7px 0 16px">${linksHtml}</div>

@@ -227,3 +227,34 @@ limit on the data. To keep that feasible:
   (`site/feed-YYYY.json.gz` + `site/years.json`); the page loads the
   newest year first and older years on demand via the year selector.
   Company totals are computed over **all** years in the archive.
+
+## Investigative feature: Repeated Tender & Competition Reduction
+
+Every signed contract is the starting point of a retrospective
+investigation over the previous 365 days. Because a republished
+tender receives a new ESPP procedure number, rounds are connected by
+evidence, not by number: same contracting authority (required),
+subject similarity (exact = **strong** match, ≥0.75 **possible**,
+≥0.55 **weak**), cancellation before the contract, and no intervening
+award of the same purchase. CPV/specification data is used when the
+dossier provides it; same CPV alone never merges tenders.
+
+Each relevant dossier shows: tender history (all publications,
+cancellations and reasons), competition history (companies per round
+where ESPP publishes them — cancelled-round bidder names are not
+published and are labelled as such), companies that disappeared,
+material changes (requirements, estimated value >20%, submission
+window shrinking >30%, procedure), a first→final **Tender Evolution
+Comparison**, days from first to final publication, match confidence,
+and a neutral classification: **low concern / requires review /
+elevated risk pattern**. This is an investigative transparency
+feature: it shows documentary evidence and asks why competition
+decreased — it is not a finding that any company or institution acted
+improperly.
+
+Statistics safeguards: contract count and recorded value cover exactly
+the same contracts and period; recorded value sums **signed** prices
+only, with estimated-price fallbacks counted and disclosed separately;
+undated contracts are disclosed. `site/live-status.json` reports
+whether the last run really fetched live ESPP data or fell back, and
+why.

@@ -76,6 +76,8 @@ LIVE_MONTHS = int(os.environ.get("LIVE_MONTHS", "2"))  # daily incremental windo
 CANCEL_MONTHS = int(os.environ.get("CANCEL_MONTHS", "3"))
 BACKFILL = os.environ.get("BACKFILL", "0") == "1"  # fetch ALL years into the archive
 ARCHIVE_DIR = os.environ.get("ARCHIVE_DIR", os.path.join(os.path.dirname(__file__), "data", "archive"))
+LIVE_STATUS = {"live": ESPP_LIVE, "backfill": BACKFILL, "contracts_source": "bundled_csv",
+               "cancellations": 0, "matched_single_bidder": 0, "error": ""}
 LIVE_DETAIL_MAX = int(os.environ.get("LIVE_DETAIL_MAX", "40"))
 
 # Map ESPP CSV headers -> canonical field names.
@@ -250,8 +252,11 @@ def fetch_contracts():
         try:
             fresh = (fetch_live_contracts_all_years() if BACKFILL
                      else fetch_live_contracts(LIVE_MONTHS))
+            LIVE_STATUS["contracts_source"] = "live_espp"
+            LIVE_STATUS["fresh_contracts"] = len(fresh)
             return merge_contract_archive(fresh)
         except Exception as e:
+            LIVE_STATUS["error"] = f"contracts: {e}"
             print(f"[live] live contracts failed ({e}); falling back", file=sys.stderr)
             archived = [_row_from_archive(r) for r in _load_archive("contracts.json.gz")]
             if archived:
@@ -315,6 +320,7 @@ def parse_contracts_text(text):
             # Prefer signed total contract price; do not substitute an offer
             # maximum or an estimated amount without retaining its own field.
             display_value = contract_price if contract_price is not None else price_without_vat
+            value_source = "signed" if display_value is not None else "estimated"
             if display_value is None:
                 display_value = estimated or 0
             offers = parse_number(g("bidders"))
@@ -328,6 +334,7 @@ def parse_contracts_text(text):
                 "subject": g("subject") or g("procurement_name"),
                 "procurement_name": g("procurement_name"),
                 "value": display_value,
+                "value_source": value_source,
                 "estimated_value": estimated,
                 "price_without_vat": price_without_vat,
                 "contract_price": contract_price,
@@ -856,20 +863,40 @@ def _norm_text(value):
     return " ".join(re.findall(r"\w+", text))
 
 
+def _subject_similarity(a, b):
+    ta, tb = set(_norm_text(a).split()), set(_norm_text(b).split())
+    if not ta or not tb:
+        return 0.0
+    return len(ta & tb) / len(ta | tb)
+
+
+def match_confidence(similarity):
+    if similarity >= 0.999:
+        return "strong"
+    if similarity >= 0.75:
+        return "possible"
+    if similarity >= 0.55:
+        return "weak"
+    return None
+
+
 def match_republications(rows, cancellations, window_days=365):
     """Cancelled rounds preceding a single-bidder award of the same purchase.
 
-    Same contracting authority + same normalized subject, cancellation
-    within `window_days` before the contract, and no intervening award
-    of the same purchase in between (that would break the chain and
-    suggest a recurring purchase rather than a republication).
-    Returns {id(row): [cancelled round dicts]}.
+    Retrospective investigation from the final signed contract, 365 days
+    back. A republished tender gets a new ESPP number, so rounds are
+    connected by evidence, not by number: same contracting authority
+    (required), subject similarity (exact = strong, >=0.75 possible,
+    >=0.55 weak), cancellation before the contract, and no intervening
+    award of the same purchase (that breaks the chain and suggests a
+    recurring purchase rather than a republication).
+    Returns {id(row): [cancelled round dicts with match_confidence]}.
     """
-    by_key, awards = {}, {}
+    by_authority, awards = {}, {}
     for c in cancellations:
-        key = (_norm_text(c.get("CiName")), _norm_text(c.get("SubjectForCancellation")))
-        if key[0] and len(key[1]) >= 12:
-            by_key.setdefault(key, []).append(c)
+        authority = _norm_text(c.get("CiName"))
+        if authority and len(_norm_text(c.get("SubjectForCancellation"))) >= 12:
+            by_authority.setdefault(authority, []).append(c)
     for r in rows:
         if r.get("contract_date"):
             key = (_norm_text(r.get("authority")), _norm_text(r.get("subject")))
@@ -878,14 +905,20 @@ def match_republications(rows, cancellations, window_days=365):
     for r in rows:
         if r.get("bidders") != 1 or not r.get("contract_date"):
             continue
-        key = (_norm_text(r.get("authority")), _norm_text(r.get("subject")))
+        authority = _norm_text(r.get("authority"))
         rounds = []
-        for c in by_key.get(key, []):
+        for c in by_authority.get(authority, []):
+            similarity = _subject_similarity(r.get("subject"),
+                                             c.get("SubjectForCancellation"))
+            confidence = match_confidence(similarity)
+            if not confidence:
+                continue
             cancelled_on = parse_date((c.get("DateForAnnouncement") or "")[:10])
             if not cancelled_on or c.get("ProcessNumber") == r.get("notice_id"):
                 continue
             if not (0 < (r["contract_date"] - cancelled_on).days <= window_days):
                 continue
+            key = (authority, _norm_text(r.get("subject")))
             if any(cancelled_on < d < r["contract_date"] and pid != r.get("notice_id")
                    for d, pid in awards.get(key, [])):
                 continue
@@ -893,7 +926,7 @@ def match_republications(rows, cancellations, window_days=365):
                       or c.get("InformationForReasonForCancellation") or "")
             extra = c.get("TenderDocumentationOmissionsReason") or ""
             rounds.append({
-                "case_id": "live-" + key[0][:40] + "-" + key[1][:40],
+                "case_id": "live-" + authority[:40] + "-" + _norm_text(r.get("subject"))[:40],
                 "process_number": c.get("ProcessNumber") or "",
                 "authority": c.get("CiName") or "",
                 "subject": c.get("SubjectForCancellation") or "",
@@ -903,19 +936,101 @@ def match_republications(rows, cancellations, window_days=365):
                 "cancel_reason": (reason + (" — " + extra if extra else "")).strip(),
                 "bidders": [], "winner": "", "estimated_value": "",
                 "procedure": "", "requirements": "",
+                "match_confidence": confidence,
+                "match_similarity": round(similarity, 3),
                 "source_url": ESPP_BASE + "PublicAccess/home.aspx#/dossie-cancelation/"
                               + str(c.get("Id") or ""),
                 "_cancel_id": c.get("Id") or "",
             })
         if rounds:
-            rounds.sort(key=lambda x: parse_date(x["cancelled_on"]))
-            # One round per cancelled process number.
             dedup = {}
             for rd in rounds:
-                dedup[rd["process_number"] or rd["cancelled_on"]] = rd
+                key = rd["process_number"] or rd["cancelled_on"]
+                if key not in dedup or rd["match_similarity"] > dedup[key]["match_similarity"]:
+                    dedup[key] = rd
             result[id(r)] = sorted(dedup.values(),
                                    key=lambda x: parse_date(x["cancelled_on"]))
     return result
+
+
+def _days_open(rd):
+    pub, dl = parse_date(rd.get("published")), parse_date(rd.get("deadline"))
+    return (dl - pub).days if pub and dl else None
+
+
+def investigation_summary(rounds, winner=""):
+    """Competition-reduction assessment for one procurement history.
+
+    Evidence-based classification, never an accusation:
+    elevated / review / low, with the numbers behind it.
+    """
+    if not rounds:
+        return None
+    cancelled = [r for r in rounds if r.get("outcome") == "cancelled"]
+    final = rounds[-1] if rounds and rounds[-1].get("outcome") != "cancelled" else None
+    earlier = []
+    for r in cancelled:
+        for name in r.get("bidders") or []:
+            if name not in earlier:
+                earlier.append(name)
+    final_bidders = list(final.get("bidders") or []) if final else []
+    disappeared = [n for n in earlier
+                   if _norm_text(n) not in {_norm_text(x) for x in final_bidders}]
+    confidences = [r.get("match_confidence") for r in cancelled if r.get("match_confidence")]
+    confidence = ("strong" if confidences and all(c == "strong" for c in confidences)
+                  else "possible" if "possible" in confidences or "strong" in confidences
+                  else "weak" if confidences else None)
+    # Material changes first -> final round
+    changes = []
+    if cancelled and final:
+        first = cancelled[0]
+        if first.get("requirements") and final.get("requirements") \
+                and first["requirements"] != final["requirements"]:
+            changes.append("requirements")
+        try:
+            e1, e2 = float(first.get("estimated_value") or 0), float(final.get("estimated_value") or 0)
+            if e1 and e2 and abs(e2 - e1) / e1 > 0.20:
+                changes.append("estimated_value")
+        except (TypeError, ValueError):
+            pass
+        d1, d2 = _days_open(first), _days_open(final)
+        if d1 and d2 and d2 < d1 * 0.7:
+            changes.append("submission_deadline")
+        if first.get("procedure") and final.get("procedure") \
+                and first["procedure"] != final["procedure"]:
+            changes.append("procedure")
+    dates = [parse_date(r.get("published") or r.get("cancelled_on")) for r in rounds]
+    dates = [d for d in dates if d]
+    span = (max(dates) - min(dates)).days if len(dates) >= 2 else None
+    if len(cancelled) >= 2 and len(final_bidders) <= 1 and confidence != "weak" \
+            and (disappeared or changes or len(earlier) >= 3):
+        level = "elevated"
+    elif cancelled:
+        level = "review"
+    else:
+        level = "low"
+    return {
+        "publications": len(rounds),
+        "unsuccessful": len(cancelled),
+        "earlier_companies": earlier,
+        "final_bidders": final_bidders,
+        "disappeared": disappeared,
+        "winner": winner or (final.get("winner") if final else ""),
+        "days_first_to_final": span,
+        "match_confidence": confidence,
+        "material_changes": changes,
+        "level": level,
+        "evolution": {
+            "first": {k: cancelled[0].get(k) for k in
+                      ("process_number", "published", "deadline", "requirements",
+                       "estimated_value", "procedure")} if cancelled else None,
+            "final": {k: final.get(k) for k in
+                      ("process_number", "published", "deadline", "requirements",
+                       "estimated_value", "procedure")} if final else None,
+            "first_days_open": _days_open(cancelled[0]) if cancelled else None,
+            "final_days_open": _days_open(final) if final else None,
+        },
+    }
 
 
 _NOTICE_DISC = {"ContractingInstitution": "", "EauctionOnly": False,
@@ -1048,8 +1163,10 @@ def live_rounds_by_process(rows):
         merged[c.get("Id") or c.get("ProcessNumber")] = c
     cancellations = list(merged.values())
     _save_archive("cancellations.json.gz", cancellations)
+    LIVE_STATUS["cancellations"] = len(cancellations)
     print(f"[archive] {len(cancellations)} cancellations in total (all years)")
     matched = match_republications(rows, cancellations)
+    LIVE_STATUS["matched_single_bidder"] = len(matched)
     print(f"[live] {len(matched)} single-bidder contracts follow a cancelled "
           f"round of the same purchase")
     by_process = {}
@@ -1263,6 +1380,7 @@ def build_company_index(feed):
         company = companies.setdefault(key, {
             "id": "co-" + __import__("hashlib").sha256(key.encode("utf-8")).hexdigest()[:16],
             "name": name, "contracts_count": 0, "total_recorded_value": 0,
+            "estimated_fallback_count": 0, "estimated_fallback_value": 0,
             "institutions": set(), "owners": {}, "owner_statuses": {}, "contracts": [],
             "first_date": None, "last_date": None, "undated": 0,
         })
@@ -1270,7 +1388,11 @@ def build_company_index(feed):
         if len(name) > len(company["name"]):
             company["name"] = name
         company["contracts_count"] += 1
-        company["total_recorded_value"] += int(item.get("value") or 0)
+        if item.get("value_source") == "estimated":
+            company["estimated_fallback_count"] += 1
+            company["estimated_fallback_value"] += int(item.get("value") or 0)
+        else:
+            company["total_recorded_value"] += int(item.get("value") or 0)
         signed = parse_date(item.get("contract_date") or item.get("awarded"))
         if signed:
             if company["first_date"] is None or signed < company["first_date"]:
@@ -1322,6 +1444,8 @@ def build_company_index(feed):
             "id": company["id"], "name": company["name"],
             "contracts_count": company["contracts_count"],
             "total_recorded_value": company["total_recorded_value"],
+            "estimated_fallback_count": company["estimated_fallback_count"],
+            "estimated_fallback_value": company["estimated_fallback_value"],
             # The count and the value above cover exactly the contracts
             # signed between these two dates (plus undated rows, counted
             # separately). The UI must always show them together.
@@ -1352,7 +1476,7 @@ def build_company_index(feed):
             "ownership_matching": "Exact normalized owner-name matches only; same-name matches are leads for verification, not proof that the entries refer to the same natural person.",
             "source_scope": "Only beneficial-owner names supplied in records whose source status indicates beneficial-owner information is present are included.",
             "value_metric": "Sum of recorded contract values in the source rows; it is not a verified payment total and may reflect the export's row/lot structure.",
-            "period_metric": "contracts_count and total_recorded_value cover only contracts in this dataset signed from first_contract_date to last_contract_date (undated rows, if any, are counted in undated_contracts_count). They are not lifetime totals for the company.",
+            "period_metric": "contracts_count and total_recorded_value cover exactly the same contracts in this dataset, signed from first_contract_date to last_contract_date. total_recorded_value sums signed contract prices only; contracts without a signed price are counted separately in estimated_fallback_count/value and are NOT included. Undated rows are counted in undated_contracts_count. These are not lifetime totals for the company.",
         },
     }
 
@@ -1372,6 +1496,7 @@ def main():
             for proc, rounds in live_rounds_by_process(rows).items():
                 rounds_by_process.setdefault(proc, rounds)
         except Exception as e:
+            LIVE_STATUS["error"] = (LIVE_STATUS["error"] + f" matching: {e}").strip()
             print(f"[live] republication matching failed: {e}", file=sys.stderr)
     for index, row in enumerate(rows):
         flags = detect_flags(row, medians, history, registry)
@@ -1423,6 +1548,10 @@ def main():
             "republication": (republication_summary(
                 rounds_by_process.get(row.get("notice_id")), row.get("contractor"))
                 if row.get("bidders") == 1 and cancelled else None),
+            "investigation": (investigation_summary(
+                rounds_by_process.get(row.get("notice_id")), row.get("contractor"))
+                if row.get("bidders") == 1 and cancelled else None),
+            "value_source": row.get("value_source", "signed"),
             "risk": risk_score(flags),
             "evidence_coverage": evidence_coverage(row),
             "source_url": row["url"],
@@ -1470,11 +1599,15 @@ def main():
     site_dir = os.path.dirname(os.path.abspath(FEED_OUT))
     for year, items in by_year.items():
         write_json_gz(os.path.join(site_dir, f"feed-{year}.json"), items)
+        os.remove(os.path.join(site_dir, f"feed-{year}.json"))  # gz only: repo stays small
     write_json_gz(os.path.join(site_dir, "years.json"),
                   {"years": [{"year": y, "contracts": len(by_year[y])} for y in years],
                    "total_contracts": len(feed),
                    "undated_contracts": len(by_year.get("undated", []))})
     write_json_gz(FEED_OUT, by_year[years[0]] if years else feed)
+    LIVE_STATUS["total_contracts"] = len(feed)
+    LIVE_STATUS["generated_at"] = datetime.now().isoformat(timespec="seconds")
+    write_json_gz(os.path.join(site_dir, "live-status.json"), LIVE_STATUS)
     print(f"[publish] years {years[-1] if years else '-'}–{years[0] if years else '-'}: "
           + ", ".join(f"{y}={len(by_year[y])}" for y in years[:6]))
     company_index = build_company_index(feed)
