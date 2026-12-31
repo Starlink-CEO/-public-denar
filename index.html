@@ -370,7 +370,13 @@ function renderCompanies(){
   const selected=all.find(c=>c.id===S.companyOpen);
   if(selected){
     const related=selected.shared_owner_links||[];
-    const contracts=selected.contracts||[];
+    const key=companyKey(selected.name);
+    const all_=S.live?S.data.filter(x=>companyKey(x.contractor)===key).map(x=>({id:x.id,contract_number:x.contract_number,institution:x.authority,subject:x.subject,value:x.value,date:x.contract_date||""})):[...(selected.contracts||[])];
+    all_.sort((a,b)=>dateNum(b.date)-dateNum(a.date));
+    S.page=Math.min(S.page,Math.max(1,Math.ceil(all_.length/PER)));
+    const contracts=S.showAll?all_:all_.slice((S.page-1)*PER,S.page*PER);
+    const L=PL[S.lang];
+    const nav=(all_.length>PER?`<button class="small-action" onclick="toggleAll()">${S.showAll?L.pages:L.all+" ("+all_.length+")"}</button>`:"")+(S.showAll?"":pager(all_.length,S.page,"goPage"));
     const rows=contracts.map(c=>{
       const idx=S.data.findIndex(x=>x.id===c.id);
       return `<div class="company-card" ${idx>=0?`onclick="openCompanyContract('${esc(c.id)}')"`:''}>
@@ -387,7 +393,7 @@ function renderCompanies(){
       <div class="company-stats"><div class="company-stat"><b>${fmt(selected.contracts_count)}</b><span>${t.contractsCount}</span></div><div class="company-stat"><b>${fmt(selected.institutions_count)}</b><span>${t.institutionsCount}</span></div><div class="company-stat"><b>${fmt(selected.total_recorded_value)}</b><span>${t.recordedValue} (${t.denars})</span></div></div>
       <h3 class="sec">${t.ownersTitle}</h3><div style="margin:7px 0 6px">${ownerHtml}</div><div class="company-meta" style="margin-bottom:16px">${statusHtml}</div>
       <h3 class="sec">${t.sharedTitle}</h3><div style="margin:7px 0 16px">${linksHtml}</div>
-      <h3 class="sec">${t.recentContracts}</h3>${rows||'<p class="company-meta">—</p>'}
+      <h3 class="sec">${L.title} (${all_.length})</h3>${rows||'<p class="company-meta">—</p>'}${nav}
       <div class="method-note"><b>${t.methodology}</b><br>${esc(S.companyMethodology?.company_identity||'')}<br>${esc(S.companyMethodology?.ownership_matching||'')}<br>${esc(S.companyMethodology?.value_metric||'')}</div>
       </div>`;
     return;
@@ -397,23 +403,42 @@ function renderCompanies(){
   $("view").innerHTML=`<div class="panel"><h2 class="serif" style="font-size:20px;margin-bottom:5px">${t.companiesTitle}</h2>
     <div class="company-meta" style="margin-bottom:12px">${all.length.toLocaleString()} ${t.companyCount} · ${S.companies.filter(c=>(c.shared_owner_links||[]).length).length} with recorded owner-name links</div>
     <input class="company-search" type="search" placeholder="${esc(t.companySearch)}" value="${esc(S.companyQuery)}" oninput="searchCompanies(this.value)" style="width:100%;padding:11px;border:1px solid var(--line);border-radius:8px;font:inherit">
-    ${filtered.slice(0,250).map(c=>`<div class="company-card" onclick="openCompany('${esc(c.id)}')"><h3>${esc(c.name)}</h3><div class="company-meta">${fmt(c.contracts_count)} ${t.contractsCount} · ${fmt(c.institutions_count)} ${t.institutionsCount} · ${fmt(c.total_recorded_value)} ${t.denars}</div><div class="chips" style="margin-top:7px"><span class="chip">${(c.owners||[]).length} owner names</span>${(c.shared_owner_links||[]).length?`<span class="chip">${(c.shared_owner_links||[]).length} links</span>`:''}</div></div>`).join("")}
-    ${filtered.length>250?`<div class="company-meta">Showing 250 of ${filtered.length}. Refine your search.</div>`:''}
+    ${filtered.slice((S.listPage-1)*PER,S.listPage*PER).map(c=>`<div class="company-card" onclick="openCompany('${esc(c.id)}')"><h3>${esc(c.name)}</h3><div class="company-meta">${fmt(c.contracts_count)} ${t.contractsCount} · ${fmt(c.institutions_count)} ${t.institutionsCount} · ${fmt(c.total_recorded_value)} ${t.denars}</div><div class="chips" style="margin-top:7px"><span class="chip">${(c.owners||[]).length} owner names</span>${(c.shared_owner_links||[]).length?`<span class="chip">${(c.shared_owner_links||[]).length} links</span>`:''}</div></div>`).join("")}
+    ${pager(filtered.length,S.listPage,"goList")}
     ${filtered.length===0?`<p class="company-meta">No matching companies.</p>`:''}
     <div class="method-note"><b>${t.methodology}</b><br>${esc(S.companyMethodology?.company_identity||'')}<br>${esc(S.companyMethodology?.ownership_matching||'')}</div>
     </div>`;
 }
 function searchCompanies(q){
-  S.companyQuery=q;
+  S.companyQuery=q;S.listPage=1;
   const input=$("view").querySelector(".company-search");
   const pos=input?input.selectionStart:q.length;
   renderCompanies();
   const next=$("view").querySelector(".company-search");
   if(next){next.focus();try{next.setSelectionRange(pos,pos);}catch(e){}}
 }
-function openCompany(id){S.companyOpen=id;renderCompanies();window.scrollTo(0,0);}
+function openCompany(id){S.companyOpen=id;S.page=1;S.showAll=false;renderCompanies();window.scrollTo(0,0);}
 function backCompanies(){S.companyOpen=null;renderCompanies();window.scrollTo(0,0);}
 function openCompanyContract(id){const i=S.data.findIndex(c=>c.id===id);if(i>=0){S.open=i;S.tab="feed";render();}}
+
+const PER=10;
+const PL={mk:{title:"Договори",all:"Прикажи ги сите",pages:"Прикажи по страници",prev:"Претходна",next:"Следна"},
+ sq:{title:"Kontratat",all:"Shfaq të gjitha",pages:"Shfaq me faqe",prev:"Para",next:"Tjetra"},
+ en:{title:"Contracts",all:"Show all contracts",pages:"Show pages",prev:"Previous",next:"Next"}};
+S.page=1;S.listPage=1;S.showAll=false;
+function companyKey(n){return String(n||"").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}_]+/gu," ").trim();}
+function dateNum(d){const p=String(d||"").split(".");return p.length===3?Number(p[2]+p[1]+p[0]):0;}
+function pager(total,page,fn){
+  const last=Math.ceil(total/PER); if(last<2)return "";
+  const first=Math.max(1,Math.min(page-2,last-4)), L=PL[S.lang];
+  const btn=(n,label,off)=>`<button class="small-action" ${off?"disabled":""} ${n===page&&label===n?'aria-current="page" style="font-weight:700;text-decoration:underline"':""} onclick="${fn}(${n})">${label}</button>`;
+  let h=btn(page-1,L.prev,page===1);
+  for(let n=first;n<=Math.min(last,first+4);n++)h+=btn(n,n,false);
+  return `<nav style="display:flex;flex-wrap:wrap;gap:6px;margin:12px 0">${h}${btn(page+1,L.next,page===last)}</nav>`;
+}
+function goPage(n){S.page=n;renderCompanies();}
+function goList(n){S.listPage=n;renderCompanies();window.scrollTo(0,0);}
+function toggleAll(){S.showAll=!S.showAll;renderCompanies();}
 
 function render(){
   renderShell();

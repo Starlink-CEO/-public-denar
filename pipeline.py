@@ -197,7 +197,7 @@ def parse_date(s):
         return None
     value = value[:25]
     for fmt in ("%Y-%m-%d", "%Y-%m-%d %H:%M:%S", "%d.%m.%Y",
-                "%d.%m.%Y %H:%M", "%d/%m/%Y", "%m/%d/%Y",
+                "%d.%m.%Y %H:%M", "%m/%d/%Y", "%d/%m/%Y",
                 "%Y/%m/%d", "%d-%m-%Y"):
         try:
             return datetime.strptime(value, fmt)
@@ -644,7 +644,7 @@ def build_company_index(feed):
                     other = companies[other_key]
                     related.append({"owner": owner_name, "company_id": other["id"], "company_name": other["name"]})
         # Keep the contract preview useful and bounded; full count/value remain aggregated.
-        company["contracts"].sort(key=lambda c: c.get("date", ""), reverse=True)
+        company["contracts"].sort(key=lambda c: parse_date(c.get("date")) or datetime.min, reverse=True)
         result.append({
             "id": company["id"], "name": company["name"],
             "contracts_count": company["contracts_count"],
