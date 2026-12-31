@@ -1039,7 +1039,8 @@ def investigation_summary(rounds, winner=""):
     dates = [d for d in dates if d]
     span = (max(dates) - min(dates)).days if len(dates) >= 2 else None
     if len(cancelled) >= 2 and len(final_bidders) <= 1 and confidence != "weak" \
-            and (disappeared or changes or len(earlier) >= 3):
+            and (disappeared or changes or len(earlier) >= 3
+                 or len(cancelled) >= 3):
         level = "elevated"
     elif cancelled:
         level = "review"
