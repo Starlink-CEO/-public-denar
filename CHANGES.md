@@ -72,3 +72,12 @@ notice dates, requirement fingerprints and final bidder names enriched
 for the top 40 matched cases by value. No more uploading a big
 Contracts.csv — upload only the small code files and run the workflow.
 feed/companies are also published gzipped and loaded that way first.
+
+## No date limit (31.12.2026, later)
+Checked the live repo: new code was uploaded 19:14–19:15 but
+`.github/workflows/daily.yml` was still the old version, so the live
+fetch had not run and the site still served the old 16,733-contract
+feed. Removed date limits: BACKFILL mode fetches all years (contracts
+from 2010 quarterly + all cancellations) into data/archive/, daily
+runs merge incremental fetches, feed is partitioned by year with a
+year selector in the UI, company totals cover all years.

@@ -72,8 +72,10 @@ MODEL = "claude-sonnet-4-6"
 AI_MAX_ITEMS = int(os.environ.get("AI_MAX_ITEMS", "0"))  # 0 = deterministic summaries only
 LOOKBACK_DAYS = int(os.environ.get("LOOKBACK_DAYS", "0"))
 ESPP_LIVE = os.environ.get("ESPP_LIVE", "0") == "1"
-LIVE_MONTHS = int(os.environ.get("LIVE_MONTHS", "18"))
-CANCEL_MONTHS = int(os.environ.get("CANCEL_MONTHS", str(LIVE_MONTHS + 12)))
+LIVE_MONTHS = int(os.environ.get("LIVE_MONTHS", "2"))  # daily incremental window
+CANCEL_MONTHS = int(os.environ.get("CANCEL_MONTHS", "3"))
+BACKFILL = os.environ.get("BACKFILL", "0") == "1"  # fetch ALL years into the archive
+ARCHIVE_DIR = os.environ.get("ARCHIVE_DIR", os.path.join(os.path.dirname(__file__), "data", "archive"))
 LIVE_DETAIL_MAX = int(os.environ.get("LIVE_DETAIL_MAX", "40"))
 
 # Map ESPP CSV headers -> canonical field names.
@@ -246,9 +248,15 @@ def fetch_contracts():
     """Load contracts: live ESPP (ESPP_LIVE=1), configured URL, bundled CSV."""
     if ESPP_LIVE:
         try:
-            return fetch_live_contracts(LIVE_MONTHS)
+            fresh = (fetch_live_contracts_all_years() if BACKFILL
+                     else fetch_live_contracts(LIVE_MONTHS))
+            return merge_contract_archive(fresh)
         except Exception as e:
             print(f"[live] live contracts failed ({e}); falling back", file=sys.stderr)
+            archived = [_row_from_archive(r) for r in _load_archive("contracts.json.gz")]
+            if archived:
+                print(f"[archive] using {len(archived)} archived contracts")
+                return archived
     raw = None
     candidates = [ESPP_CSV_URL, DATA_GOV_URL]
     for url in candidates:
@@ -730,6 +738,95 @@ _CANCEL_COLS = ["ProcessNumber", "SubjectForCancellation", "CiName",
                 "InformationForReasonForCancellation", "CancellationOfParts"]
 
 
+_DATE_FIELDS = ("contract_date", "published", "dispatch_date",
+                "agreement_start", "agreement_end")
+
+
+def _archive_path(name):
+    return os.path.join(ARCHIVE_DIR, name)
+
+
+def _load_archive(name):
+    path = _archive_path(name)
+    if not os.path.isfile(path):
+        return []
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _save_archive(name, records):
+    os.makedirs(ARCHIVE_DIR, exist_ok=True)
+    path = _archive_path(name)
+    with gzip.open(path + ".tmp", "wt", encoding="utf-8") as f:
+        json.dump(records, f, ensure_ascii=False, separators=(",", ":"))
+    os.replace(path + ".tmp", path)
+    print(f"[archive] {len(records)} records -> {path}")
+
+
+def _row_to_archive(row):
+    out = {}
+    for k, v in row.items():
+        out[k] = v.strftime("%Y-%m-%d") if isinstance(v, datetime) else v
+    return out
+
+
+def _row_from_archive(rec):
+    row = dict(rec)
+    for field in _DATE_FIELDS:
+        row[field] = parse_date(row.get(field)) if row.get(field) else None
+    return row
+
+
+def _contract_key(r):
+    d = r.get("contract_date")
+    return (r.get("notice_id"), r.get("contract_number"), r.get("contractor"),
+            d.strftime("%Y-%m-%d") if isinstance(d, datetime) else str(d or ""),
+            r.get("value"))
+
+
+def merge_contract_archive(fresh_rows):
+    """Merge freshly fetched contracts into the all-years archive.
+
+    No date limit on what the site shows: the archive accumulates every
+    contract ESPP has (seeded by one BACKFILL run, then kept current by
+    small daily incremental fetches).
+    """
+    merged = {}
+    for rec in _load_archive("contracts.json.gz"):
+        row = _row_from_archive(rec)
+        merged[_contract_key(row)] = row
+    for row in fresh_rows:
+        merged[_contract_key(row)] = row
+    rows = list(merged.values())
+    _save_archive("contracts.json.gz", [_row_to_archive(r) for r in rows])
+    print(f"[archive] {len(rows)} contracts in total (all years)")
+    return rows
+
+
+def fetch_live_contracts_all_years(client=None, start_year=2010):
+    """Backfill: quarterly chunks from start_year to today."""
+    client = client or EsppClient()
+    rows = []
+    today = datetime.now()
+    year, quarter_start = start_year, datetime(start_year, 1, 1)
+    while quarter_start <= today:
+        month = quarter_start.month + 3
+        y = quarter_start.year + (month - 1) // 12
+        m = (month - 1) % 12 + 1
+        quarter_end = min(datetime(y, m, 1) - timedelta(days=1), today)
+        print(f"[backfill] contracts {quarter_start:%d.%m.%Y}–{quarter_end:%d.%m.%Y} …")
+        try:
+            raw = client.contracts_csv(quarter_start, quarter_end)
+            chunk = parse_contracts_text(decode_csv(raw))
+            print(f"[backfill]   {len(chunk)} contracts")
+            rows.extend(chunk)
+        except Exception as e:
+            print(f"[backfill] chunk failed, continuing: {e}", file=sys.stderr)
+        quarter_start = quarter_end + timedelta(days=1)
+        time.sleep(1)
+    return rows
+
+
 def fetch_live_cancellations(client, months):
     cutoff = datetime.now() - timedelta(days=months * 31)
     out, start = [], 0
@@ -944,16 +1041,24 @@ def enrich_rounds(client, row, cancelled_rounds):
 def live_rounds_by_process(rows):
     """Automatic cancelled->republished timelines for single-bidder rows."""
     client = EsppClient()
-    cancellations = fetch_live_cancellations(client, CANCEL_MONTHS)
+    fresh = fetch_live_cancellations(client, 999 if BACKFILL else CANCEL_MONTHS)
+    merged = {c.get("Id") or c.get("ProcessNumber"): c
+              for c in _load_archive("cancellations.json.gz")}
+    for c in fresh:
+        merged[c.get("Id") or c.get("ProcessNumber")] = c
+    cancellations = list(merged.values())
+    _save_archive("cancellations.json.gz", cancellations)
+    print(f"[archive] {len(cancellations)} cancellations in total (all years)")
     matched = match_republications(rows, cancellations)
     print(f"[live] {len(matched)} single-bidder contracts follow a cancelled "
           f"round of the same purchase")
     by_process = {}
     # Enrich the highest-value candidates with bidders/requirements.
-    ranked = sorted(matched.items(),
-                    key=lambda kv: -next((r.get("value") or 0) for r in rows
-                                         if id(r) == kv[0]))
     row_by_id = {id(r): r for r in rows}
+    recent = datetime.now() - timedelta(days=730)
+    ranked = sorted(matched.items(),
+                    key=lambda kv: (0 if (row_by_id[kv[0]].get("contract_date") or datetime.min) >= recent else 1,
+                                    -(row_by_id[kv[0]].get("value") or 0)))
     for rank, (row_id, cancelled_rounds) in enumerate(ranked):
         row = row_by_id[row_id]
         if rank < LIVE_DETAIL_MAX:
@@ -1346,12 +1451,32 @@ def main():
 
     feed.sort(key=lambda x: (-x["risk"], x["id"]))
     os.makedirs(os.path.dirname(os.path.abspath(FEED_OUT)), exist_ok=True)
-    temp_out = FEED_OUT + ".tmp"
-    with open(temp_out, "w", encoding="utf-8") as f:
-        json.dump(feed, f, ensure_ascii=False, separators=(",", ":"))
-    os.replace(temp_out, FEED_OUT)
-    with open(FEED_OUT, "rb") as src, gzip.open(FEED_OUT + ".gz", "wb") as dst:
-        dst.write(src.read())
+
+    def write_json_gz(path, payload):
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(path + ".tmp", path)
+        with open(path, "rb") as src, gzip.open(path + ".gz", "wb") as dst:
+            dst.write(src.read())
+
+    # Everything ESPP has, partitioned by contract year so the page
+    # stays fast: feed-YYYY.json.gz per year + years.json index.
+    # feed.json keeps the most recent year for compatibility.
+    by_year = {}
+    for item in feed:
+        year = (item.get("contract_date") or "")[-4:]
+        by_year.setdefault(year if year.isdigit() else "undated", []).append(item)
+    years = sorted((y for y in by_year if y.isdigit()), reverse=True)
+    site_dir = os.path.dirname(os.path.abspath(FEED_OUT))
+    for year, items in by_year.items():
+        write_json_gz(os.path.join(site_dir, f"feed-{year}.json"), items)
+    write_json_gz(os.path.join(site_dir, "years.json"),
+                  {"years": [{"year": y, "contracts": len(by_year[y])} for y in years],
+                   "total_contracts": len(feed),
+                   "undated_contracts": len(by_year.get("undated", []))})
+    write_json_gz(FEED_OUT, by_year[years[0]] if years else feed)
+    print(f"[publish] years {years[-1] if years else '-'}–{years[0] if years else '-'}: "
+          + ", ".join(f"{y}={len(by_year[y])}" for y in years[:6]))
     company_index = build_company_index(feed)
     os.makedirs(os.path.dirname(os.path.abspath(COMPANY_OUT)), exist_ok=True)
     company_temp = COMPANY_OUT + ".tmp"

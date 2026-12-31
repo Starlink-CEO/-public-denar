@@ -244,7 +244,7 @@ const DEMO = [
 ];
 
 /* ============ state ============ */
-let S = {lang:"mk", tab:"feed", open:null, muni:"all", data:DEMO, live:false, copied:false, companies:[], companyOpen:null, companyQuery:"", companyMethodology:null, companiesLoaded:false, companiesLoading:false};
+let S = {lang:"mk", tab:"feed", open:null, muni:"all", data:DEMO, live:false, copied:false, companies:[], companyOpen:null, companyQuery:"", companyMethodology:null, companiesLoaded:false, companiesLoading:false, years:[], year:"", totalContracts:0};
 
 /* ============ helpers ============ */
 const $ = id => document.getElementById(id);
@@ -293,6 +293,9 @@ function renderFeed(){
   const munis=[...new Set(S.data.map(c=>cityOf(c,l)).filter(m=>m && m!=="—"))].sort();
   const list=S.data.filter(c=>S.muni==="all"||cityOf(c,l)===S.muni).sort((a,b)=>b.risk-a.risk);
   $("view").innerHTML=
+    (S.years.length?`<select onchange="setYear(this.value)" aria-label="Year">
+      ${S.years.map(y=>`<option ${S.year===y.year?'selected':''} value="${y.year}">${y.year} · ${fmt(y.contracts)}</option>`).join("")}
+    </select> `:"")+
     `<select onchange="setMuni(this.value)">
       <option value="all">${t.allMunis}</option>
       ${munis.map(m=>`<option ${S.muni===m?'selected':''} value="${esc(m)}">${esc(m)}</option>`).join("")}
@@ -461,6 +464,12 @@ async function fetchJsonGz(url){
   if(!r.ok)throw new Error("fetch failed "+url);
   return r.json();
 }
+function loadFeedYear(year){
+  fetchJsonGz("site/feed-"+year+".json")
+    .then(j=>{if(Array.isArray(j)){S.data=j;S.live=true;S.year=year;S.open=null;S.muni="all";render();}})
+    .catch(()=>{});
+}
+function setYear(y){loadFeedYear(y);}
 function loadCompanies(){
   if(S.companiesLoaded||S.companiesLoading)return;
   S.companiesLoading=true;
@@ -477,7 +486,7 @@ function renderCompanies(){
   if(selected){
     const related=selected.shared_owner_links||[];
     const key=companyKey(selected.name);
-    const all_=S.live?S.data.filter(x=>companyKey(x.contractor)===key).map(x=>({id:x.id,contract_number:x.contract_number,institution:x.authority,subject:x.subject,value:x.value,date:x.contract_date||""})):[...(selected.contracts||[])];
+    const all_=[...(selected.contracts||[])];
     all_.sort((a,b)=>dateNum(b.date)-dateNum(a.date));
     S.page=Math.min(S.page,Math.max(1,Math.ceil(all_.length/PER)));
     const contracts=S.showAll?all_:all_.slice((S.page-1)*PER,S.page*PER);
@@ -508,7 +517,7 @@ function renderCompanies(){
   const q=S.companyQuery.trim().toLocaleLowerCase();
   const filtered=all.filter(c=>!q||c.name.toLocaleLowerCase().includes(q)||(c.owners||[]).some(o=>o.toLocaleLowerCase().includes(q)));
   $("view").innerHTML=`<div class="panel"><h2 class="serif" style="font-size:20px;margin-bottom:5px">${t.companiesTitle}</h2>
-    <div class="period-note">📅 ${(()=>{const a=(S.datasetPeriod||[])[0]||companyPeriod(null)[0],b=(S.datasetPeriod||[])[1]||companyPeriod(null)[1];if(!a)return "";const yrs=S.data.map(x=>Number((x.contract_date||"").slice(-4))).filter(Boolean),my=Math.max(...yrs),recent=S.data.filter(x=>Number((x.contract_date||"").slice(-4))>=my-1).length;return PD[S.lang].dataset(fmt(S.datasetCount||S.data.length),a,b)+" "+PD[S.lang].recent(fmt(recent),my-1,my);})()}<br>${all.length.toLocaleString()} ${t.companyCount} · ${S.companies.filter(c=>(c.shared_owner_links||[]).length).length} with recorded owner-name links</div>
+    <div class="period-note">📅 ${(()=>{const a=(S.datasetPeriod||[])[0]||companyPeriod(null)[0],b=(S.datasetPeriod||[])[1]||companyPeriod(null)[1];if(!a)return "";return PD[S.lang].dataset(fmt(S.datasetCount||S.totalContracts||S.data.length),a,b);})()}<br>${all.length.toLocaleString()} ${t.companyCount} · ${S.companies.filter(c=>(c.shared_owner_links||[]).length).length} with recorded owner-name links</div>
     <input class="company-search" type="search" placeholder="${esc(t.companySearch)}" value="${esc(S.companyQuery)}" oninput="searchCompanies(this.value)" style="width:100%;padding:11px;border:1px solid var(--line);border-radius:8px;font:inherit">
     ${filtered.slice((S.listPage-1)*PER,S.listPage*PER).map(c=>`<div class="company-card" onclick="openCompany('${esc(c.id)}')"><h3>${esc(c.name)}</h3><div class="company-meta">${(()=>{const [a,b]=companyPeriod(c);return a?PD[S.lang].card(fmt(c.contracts_count),a,b):fmt(c.contracts_count)+" "+t.contractsCount;})()}<br>${fmt(c.total_recorded_value)} ${t.denars} (${PD[S.lang].same}) · ${fmt(c.institutions_count)} ${t.institutionsCount}</div><div class="chips" style="margin-top:7px"><span class="chip">${(c.owners||[]).length} owner names</span>${(c.shared_owner_links||[]).length?`<span class="chip">${(c.shared_owner_links||[]).length} links</span>`:''}</div></div>`).join("")}
     ${pager(filtered.length,S.listPage,"goList")}
@@ -618,13 +627,22 @@ async function copyDossier(){
 }
 /* ============ load the live feed ============ */
 render();
-fetchJsonGz("site/feed.json")
+fetchJsonGz("site/years.json")
   .then(j=>{
-    if(Array.isArray(j)&&j.length&&j[0].id&&typeof j[0].risk==="number"){
-      S.data=j; S.live=true; S.open=null; render();
-    }
+    if(j&&Array.isArray(j.years)&&j.years.length){
+      S.years=j.years; S.totalContracts=j.total_contracts||0;
+      loadFeedYear(j.years[0].year);
+    }else throw new Error("no years index");
   })
-  .catch(()=>{});
+  .catch(()=>{
+    fetchJsonGz("site/feed.json")
+      .then(j=>{
+        if(Array.isArray(j)&&j.length&&j[0].id&&typeof j[0].risk==="number"){
+          S.data=j; S.live=true; S.open=null; render();
+        }
+      })
+      .catch(()=>{});
+  });
 </script>
 </body>
 </html>

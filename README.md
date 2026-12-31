@@ -211,3 +211,19 @@ GitHub web upload limit (~25 MB) therefore only applies to the small
 code files. Upload the code, then run the **daily-feed** workflow
 manually once (Actions → daily-feed → Run workflow); it fetches live
 data and commits the feed itself.
+
+### No date limit: full archive + year partitions
+
+The site shows **everything ESPP has, all years** — there is no date
+limit on the data. To keep that feasible:
+
+- One manual workflow run with **backfill = true** fetches contracts
+  in quarterly chunks from 2010 to today and **all** cancellations
+  (26k+) into `data/archive/*.json.gz` in the repo.
+- Daily runs then fetch only the last 2 months of contracts / 3 months
+  of cancellations and **merge** them into the archive, so ESPP is not
+  re-downloaded in full every day.
+- The feed is published partitioned by contract year
+  (`site/feed-YYYY.json.gz` + `site/years.json`); the page loads the
+  newest year first and older years on demand via the year selector.
+  Company totals are computed over **all** years in the archive.
