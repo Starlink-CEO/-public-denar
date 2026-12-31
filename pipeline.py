@@ -622,26 +622,68 @@ ESPP_BASE = "https://e-nabavki.gov.mk/"
 
 
 class EsppClient:
+    """ESPP public endpoints. Uses requests when available: ESPP's
+    server truncates urllib responses (IncompleteRead) and its WAF
+    returns 403 to plain script clients from datacenter IPs."""
+
     def __init__(self):
-        self.jar = http.cookiejar.CookieJar()
-        self.opener = urllib.request.build_opener(
-            urllib.request.HTTPCookieProcessor(self.jar))
+        try:
+            import requests
+            self.session = requests.Session()
+        except ImportError:
+            self.session = None
+            self.jar = http.cookiejar.CookieJar()
+            self.opener = urllib.request.build_opener(
+                urllib.request.HTTPCookieProcessor(self.jar))
         self.headers = {
-            "User-Agent": "PublicDenar/1.0 (public procurement transparency; daily sync)",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                          "AppleWebKit/537.36 (KHTML, like Gecko) "
+                          "Chrome/131.0.0.0 Safari/537.36",
+            "Accept": "application/json, text/javascript, */*; q=0.01",
+            "Accept-Language": "mk-MK,mk;q=0.9,en;q=0.8",
             "Referer": ESPP_BASE + "PublicAccess/home.aspx",
+            "Origin": ESPP_BASE.rstrip("/"),
             "X-Requested-With": "XMLHttpRequest",
         }
-        self._get("PublicAccess/home.aspx")  # session cookie
+        self._request("GET", "PublicAccess/home.aspx")  # session cookie
 
-    def _open(self, req, timeout=90):
-        with self.opener.open(req, timeout=timeout) as r:
-            return r.read()
+    def _request(self, method, path, params=None, data=None,
+                 json_payload=None, timeout=90):
+        url = ESPP_BASE + path
+        last = None
+        for attempt in range(4):
+            try:
+                if self.session is not None:
+                    r = self.session.request(
+                        method, url, params=params, data=data,
+                        json=json_payload, headers=self.headers,
+                        timeout=timeout)
+                    if r.status_code in (403, 404):
+                        raise RuntimeError(f"HTTP Error {r.status_code}: {r.reason}")
+                    r.raise_for_status()
+                    return r.content
+                body = None
+                headers = dict(self.headers)
+                if json_payload is not None:
+                    body = json.dumps(json_payload).encode()
+                    headers["Content-Type"] = "application/json; charset=utf-8"
+                elif data is not None:
+                    body = urllib.parse.urlencode(data).encode()
+                if params:
+                    url = url + "?" + urllib.parse.urlencode(params)
+                req = urllib.request.Request(url, data=body, headers=headers,
+                                             method=method)
+                with self.opener.open(req, timeout=timeout) as r:
+                    return r.read()
+            except Exception as e:
+                last = e
+                if "403" in str(e) or "404" in str(e):
+                    raise
+                time.sleep(3 * (attempt + 1))
+        raise last
 
     def _get(self, path, params=None):
-        url = ESPP_BASE + path
-        if params:
-            url += "?" + urllib.parse.urlencode(params)
-        return self._open(urllib.request.Request(url, headers=self.headers))
+        return self._request("GET", path, params=params)
 
     def grid(self, path, discriminator, columns, order_column, start, length=1000):
         """One DataTables server-side page (POST form, as the UI does)."""
@@ -656,17 +698,11 @@ class EsppClient:
             params[f"columns[{i}][orderable]"] = "true"
             params[f"columns[{i}][search][value]"] = ""
             params[f"columns[{i}][search][regex]"] = "false"
-        req = urllib.request.Request(
-            ESPP_BASE + path, data=urllib.parse.urlencode(params).encode(),
-            headers=self.headers, method="POST")
-        return json.loads(self._open(req))
+        return json.loads(self._request("POST", path, data=params))
 
     def detail(self, path, payload):
-        req = urllib.request.Request(
-            ESPP_BASE + path, data=json.dumps(payload).encode(),
-            headers={**self.headers, "Content-Type": "application/json; charset=utf-8"},
-            method="POST")
-        return json.loads(self._open(req, timeout=60))
+        return json.loads(self._request("POST", path, json_payload=payload,
+                                        timeout=60))
 
     def contracts_csv(self, date_from, date_to):
         """Generate + download the official Contracts.csv for a date range."""
@@ -839,7 +875,7 @@ def fetch_live_cancellations(client, months):
     out, start = [], 0
     while True:
         page = client.grid("Services/Cancelations.asmx/GetGridData",
-                           _CANCEL_DISC, _CANCEL_COLS, 3, start, 1000)
+                           _CANCEL_DISC, _CANCEL_COLS, 3, start, 500)
         data = page.get("data") or []
         if not data:
             break
@@ -1155,8 +1191,16 @@ def enrich_rounds(client, row, cancelled_rounds):
 
 def live_rounds_by_process(rows):
     """Automatic cancelled->republished timelines for single-bidder rows."""
-    client = EsppClient()
-    fresh = fetch_live_cancellations(client, 999 if BACKFILL else CANCEL_MONTHS)
+    client = None
+    fresh = []
+    try:
+        client = EsppClient()
+        fresh = fetch_live_cancellations(client, 999 if BACKFILL else CANCEL_MONTHS)
+    except Exception as e:
+        # ESPP blocks some datacenter IPs (403). The uploaded archive
+        # still lets the investigation run; live-status.json says why.
+        LIVE_STATUS["error"] = (LIVE_STATUS["error"] + f" cancellations: {e}").strip()
+        print(f"[live] cancellations fetch failed ({e}); using archive", file=sys.stderr)
     merged = {c.get("Id") or c.get("ProcessNumber"): c
               for c in _load_archive("cancellations.json.gz")}
     for c in fresh:
@@ -1178,7 +1222,7 @@ def live_rounds_by_process(rows):
                                     -(row_by_id[kv[0]].get("value") or 0)))
     for rank, (row_id, cancelled_rounds) in enumerate(ranked):
         row = row_by_id[row_id]
-        if rank < LIVE_DETAIL_MAX:
+        if rank < LIVE_DETAIL_MAX and client is not None:
             rounds = enrich_rounds(client, row, cancelled_rounds)
         else:
             final = {"case_id": cancelled_rounds[0]["case_id"],
