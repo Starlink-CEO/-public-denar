@@ -1,1 +1,1 @@
-{"live":true,"backfill":true,"contracts_source":"bundled_csv","cancellations":0,"matched_single_bidder":0,"error":"contracts: HTTP Error 403: Forbidden matching: HTTP Error 403: Forbidden","total_contracts":113603,"generated_at":"2026-12-31T19:22:17"}
+{"live":true,"backfill":true,"contracts_source":"bundled_csv","cancellations":26236,"matched_single_bidder":8983,"error":"contracts: HTTP Error 403: Forbidden cancellations: HTTP Error 403: Forbidden","total_contracts":113603,"generated_at":"2026-12-31T20:04:25"}
