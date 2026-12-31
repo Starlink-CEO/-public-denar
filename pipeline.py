@@ -54,7 +54,7 @@ import re
 import sys
 import statistics
 import urllib.request
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 # ------------------------------------------------------------
 # CONFIG
@@ -64,6 +64,7 @@ ESPP_CSV_URL = os.environ.get("ESPP_CSV_URL", "").strip()
 DATA_GOV_URL = os.environ.get("DATA_GOV_URL", "")      # optional fallback
 REGISTRY_CSV = os.environ.get("REGISTRY_CSV", "")      # CR / BO export, optional
 FEED_OUT = os.environ.get("FEED_OUT", "feed.json")
+COMPANY_OUT = os.environ.get("COMPANY_OUT", os.path.join(os.path.dirname(FEED_OUT) or ".", "companies.json"))
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY", "")
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
 MODEL = "claude-sonnet-4-6"
@@ -91,6 +92,7 @@ COLUMN_MAP = {
     "vendor_city": ["vendorcity"],
     "vendor_state": ["vendorstate"],
     "beneficial_owners": ["beneficialowners", "вистински сопственици"],
+    "beneficial_owner_stage": ["beneficialownerstages", "статус на вистински сопственици"],
     "bidders": ["numberofoffers", "број на понуди", "понудувачи", "bids", "bidders"],
     "procedure": ["procedurename", "вид на постапка", "postapka", "procedure"],
     "published": ["датум на објав", "published"],
@@ -313,7 +315,8 @@ def fetch_contracts():
                 "vendor_address": g("vendor_address"),
                 "vendor_city": g("vendor_city"),
                 "vendor_state": g("vendor_state"),
-                "beneficial_owners": g("beneficial_owners"),
+                "beneficial_owners": g("beneficial_owners").replace("\x00", "").strip(),
+                "beneficial_owner_stage": g("beneficial_owner_stage"),
                 "bidders": int(offers) if offers is not None and offers >= 0 else None,
                 "procedure": g("procedure"),
                 "published": parse_date(g("published")),
@@ -548,6 +551,127 @@ def ai_package(item) -> dict:
 # 5. PUBLISH
 # ------------------------------------------------------------
 
+
+def _company_key(name):
+    """Conservative name key; no fuzzy company identity merging."""
+    import unicodedata
+    value = unicodedata.normalize("NFKC", str(name or "")).casefold()
+    return re.sub(r"\s+", " ", re.sub(r"[^\w]+", " ", value, flags=re.UNICODE)).strip()
+
+
+def _owner_names(raw, stage):
+    """Return source-disclosed owner names only when the source says the BO data exists."""
+    stage_text = str(stage or "").casefold()
+    if not raw or "\x00" in str(raw):
+        return []
+    if "вистински сопственици" not in stage_text:
+        return []
+    if any(term in stage_text for term in ("пред имплементација", "нема информација", "нема согласност")):
+        return []
+    values = []
+    for part in re.split(r"[,;|]+", str(raw)):
+        name = re.sub(r"\s+", " ", part.strip(" \t\r\n,;|"))
+        if name and name.casefold() not in {"null", "none", "n/a", "-"}:
+            values.append(name)
+    # Preserve original spelling while removing exact duplicate names.
+    seen, out = set(), []
+    for name in values:
+        key = _company_key(name)
+        if key and key not in seen:
+            seen.add(key); out.append(name)
+    return out
+
+
+def build_company_index(feed):
+    """Build an evidence-led company directory and exact-name ownership links.
+
+    The source export has no stable company registration identifier. Therefore
+    company records are grouped by normalized legal name only, and repeated
+    owner names are described as name matches, not verified identity matches.
+    """
+    companies = {}
+    owner_companies = {}
+    for item in feed:
+        name = str(item.get("contractor") or "").strip()
+        key = _company_key(name)
+        if not key:
+            continue
+        company = companies.setdefault(key, {
+            "id": "co-" + __import__("hashlib").sha256(key.encode("utf-8")).hexdigest()[:16],
+            "name": name, "contracts_count": 0, "total_recorded_value": 0,
+            "institutions": set(), "owners": {}, "owner_statuses": {}, "contracts": [],
+        })
+        # Keep the longest supplied display name, without attempting fuzzy merges.
+        if len(name) > len(company["name"]):
+            company["name"] = name
+        company["contracts_count"] += 1
+        company["total_recorded_value"] += int(item.get("value") or 0)
+        if item.get("authority"):
+            company["institutions"].add(item["authority"])
+        contract = {
+            "id": item.get("id", ""), "contract_number": item.get("contract_number", ""),
+            "institution": item.get("authority", ""), "city": item.get("muni", ""),
+            "subject": item.get("subject", ""), "value": int(item.get("value") or 0),
+            "date": item.get("contract_date") or item.get("awarded", ""),
+            "source_url": item.get("source_url", ""),
+        }
+        company["contracts"].append(contract)
+        stage_label = str(item.get("beneficial_owner_stage") or "").strip()
+        if stage_label:
+            company["owner_statuses"][stage_label] = company["owner_statuses"].get(stage_label, 0) + 1
+        for owner in _owner_names(item.get("beneficial_owners"), stage_label):
+            owner_key = _company_key(owner)
+            if not owner_key:
+                continue
+            company["owners"][owner_key] = owner
+            owner_companies.setdefault(owner_key, {"name": owner, "company_keys": set()})["company_keys"].add(key)
+
+    # Only create a relationship edge when the exact normalized owner name
+    # occurs against at least two distinct company-name groups.
+    shared = {}
+    for owner_key, entry in owner_companies.items():
+        if len(entry["company_keys"]) >= 2:
+            shared[owner_key] = entry
+
+    result = []
+    for key, company in companies.items():
+        related = []
+        for owner_key, owner_name in company["owners"].items():
+            entry = shared.get(owner_key)
+            if entry:
+                others = sorted(entry["company_keys"] - {key})
+                for other_key in others:
+                    other = companies[other_key]
+                    related.append({"owner": owner_name, "company_id": other["id"], "company_name": other["name"]})
+        # Keep the contract preview useful and bounded; full count/value remain aggregated.
+        company["contracts"].sort(key=lambda c: c.get("date", ""), reverse=True)
+        result.append({
+            "id": company["id"], "name": company["name"],
+            "contracts_count": company["contracts_count"],
+            "total_recorded_value": company["total_recorded_value"],
+            "institutions_count": len(company["institutions"]),
+            "institutions": sorted(company["institutions"]),
+            "owners": sorted(company["owners"].values(), key=str.casefold),
+            "owner_statuses": company["owner_statuses"],
+            "shared_owner_links": related,
+            "contracts": company["contracts"][:12],
+        })
+    result.sort(key=lambda c: (-c["contracts_count"], c["name"].casefold()))
+    return {
+        "generated_at": datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        "company_count": len(result),
+        "companies_with_owner_data": sum(1 for c in result if c["owners"]),
+        "shared_owner_name_groups": len(shared),
+        "companies": result,
+        "methodology": {
+            "company_identity": "Grouped by normalized legal name because this source export does not provide a stable company registration identifier.",
+            "ownership_matching": "Exact normalized owner-name matches only; same-name matches are leads for verification, not proof that the entries refer to the same natural person.",
+            "source_scope": "Only beneficial-owner names supplied in records whose source status indicates beneficial-owner information is present are included.",
+            "value_metric": "Sum of recorded contract values in the source rows; it is not a verified payment total and may reflect the export's row/lot structure.",
+        },
+    }
+
+
 def main():
     rows = fetch_contracts()
     registry = load_registry()
@@ -579,6 +703,7 @@ def main():
             "vendor_city": row["vendor_city"],
             "vendor_state": row["vendor_state"],
             "beneficial_owners": row["beneficial_owners"],
+            "beneficial_owner_stage": row.get("beneficial_owner_stage", ""),
             "bidders": row["bidders"],
             "procedure": ("neg" if ("прегов" in row["procedure"].lower() or "negoti" in row["procedure"].lower())
                           else "open" if row["procedure"] else "unknown"),
@@ -626,6 +751,15 @@ def main():
     with open(temp_out, "w", encoding="utf-8") as f:
         json.dump(feed, f, ensure_ascii=False, separators=(",", ":"))
     os.replace(temp_out, FEED_OUT)
+    company_index = build_company_index(feed)
+    os.makedirs(os.path.dirname(os.path.abspath(COMPANY_OUT)), exist_ok=True)
+    company_temp = COMPANY_OUT + ".tmp"
+    with open(company_temp, "w", encoding="utf-8") as f:
+        json.dump(company_index, f, ensure_ascii=False, separators=(",", ":"))
+    os.replace(company_temp, COMPANY_OUT)
+    print(f"[publish] {company_index['company_count']} companies → {COMPANY_OUT} "
+          f"({company_index['companies_with_owner_data']} with owner data; "
+          f"{company_index['shared_owner_name_groups']} exact-name shared-owner groups)")
     print(f"[publish] {len(feed)} items → {FEED_OUT} "
           f"({sum(1 for i in feed if i['risk'] >= 70)} high-risk; "
           f"mean evidence coverage {round(statistics.mean(i['evidence_coverage'] for i in feed)) if feed else 0}%)")

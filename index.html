@@ -94,6 +94,19 @@ ul.flags b{font-family:'IBM Plex Mono',monospace;font-size:12px}
 .rscore{font-family:'IBM Plex Mono',monospace;font-weight:600}
 .bar{height:8px;background:#EDEEEA;border-radius:4px;overflow:hidden}
 .bar div{height:100%;border-radius:4px;transition:width .6s ease}
+.company-search{margin-bottom:12px}
+.company-card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:13px;margin-bottom:9px;cursor:pointer}
+.company-card h3{font-family:'IBM Plex Serif',Georgia,serif;font-size:15px;margin-bottom:5px;line-height:1.35}
+.company-meta{font-size:12px;color:var(--mid);line-height:1.6}
+.company-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin:12px 0}
+.company-stat{background:#F2F3F0;border:1px solid var(--line);border-radius:7px;padding:9px}
+.company-stat b{display:block;font-family:'IBM Plex Mono',monospace;font-size:14px}
+.company-stat span{display:block;color:var(--mid);font-size:10.5px;margin-top:3px}
+.owner-chip{display:inline-block;background:var(--denarsoft);border:1px solid #CFC8EE;color:#3A3277;border-radius:6px;padding:5px 8px;margin:3px;font-size:12px}
+.network-link{border:1px solid #E7D5A7;background:#FBF6E9;border-radius:8px;padding:10px 12px;margin:8px 0;font-size:13px}
+.network-link .node{font-weight:600;color:var(--denar)}
+.method-note{background:#F2F3F0;border:1px solid var(--line);border-radius:8px;padding:10px 12px;font-size:12px;line-height:1.55;color:var(--mid);margin:12px 0}
+.small-action{border:1px solid var(--line);background:#fff;color:var(--denar);border-radius:6px;padding:7px 10px;font-family:inherit;font-size:12px;font-weight:600;cursor:pointer;margin-top:8px}
 footer{margin-top:22px;font-size:11.5px;color:var(--mid);
   font-family:'IBM Plex Mono',monospace;text-align:center}
 </style>
@@ -120,7 +133,7 @@ footer{margin-top:22px;font-size:11.5px;color:var(--mid);
 const T = {
  mk:{appName:"ЈАВЕН ДЕНАР",tagline:"Каде оди јавниот денар",
   demo:"Демо-податоци · договорите се измислени",live:"Живи отворени податоци од ЕСЈН (е-набавки)",
-  liveTag:"ЖИВО",demoTag:"ДЕМО",tabs:{feed:"Тендери",rank:"Ранг"},allMunis:"Сите општини",
+  liveTag:"ЖИВО",demoTag:"ДЕМО",tabs:{feed:"Тендери",rank:"Ранг",companies:"Компании"},allMunis:"Сите општини", companySearch:"Пребарај компанија или сопственик", companiesTitle:"Компании и сопственост", companyCount:"компании", contractsCount:"договори", institutionsCount:"институции", recordedValue:"Евидентирана вредност", ownersTitle:"Вистински сопственици според изворот", sharedTitle:"Совпаѓања на име на сопственик кај други компании", noOwners:"Нема достапни податоци за вистински сопственици во изворот.", noLinks:"Не се пронајдени точни совпаѓања на име кај други компании.", methodology:"Методологија и ограничувања", recentContracts:"Последни евидентирани договори", openContract:"Отвори договор", companyBack:"Назад кон компаниите",
   risk:"РИЗИК",indicators:"Индикатори на ризик",noInd:"Нема регистрирани индикатори на ризик за овој договор.",
   facts:"Податоци од договорот",value:"Вредност",contractor:"Добитник",bidders:"Понудувачи",
    contractNo:"Број на договор",contractDate:"Датум на договор",dispatchDate:"Датум на испраќање",startDate:"Почеток",endDate:"Истек",
@@ -148,7 +161,7 @@ const T = {
    annex_increase:"Анекси",tailored_specs:"Скроени услови",negotiated_no_pub:"Без оглас"}},
  sq:{appName:"DENARI PUBLIK",tagline:"Ku shkon denari publik",
   demo:"Të dhëna demo · kontratat janë të trilluara",live:"Të dhëna të hapura live nga SEPP (e-nabavki)",
-  liveTag:"LIVE",demoTag:"DEMO",tabs:{feed:"Tenderët",rank:"Renditja"},allMunis:"Të gjitha komunat",
+  liveTag:"LIVE",demoTag:"DEMO",tabs:{feed:"Tenderët",rank:"Renditja",companies:"Kompanitë"},allMunis:"Të gjitha komunat", companySearch:"Kërko kompani ose pronar", companiesTitle:"Kompanitë dhe pronësia", companyCount:"kompani", contractsCount:"kontrata", institutionsCount:"institucione", recordedValue:"Vlera e regjistruar", ownersTitle:"Pronarët përfitues sipas burimit", sharedTitle:"Përputhje të emrit të pronarit te kompani të tjera", noOwners:"Burimi nuk ka të dhëna të disponueshme për pronarët përfitues.", noLinks:"Nuk u gjetën përputhje të sakta të emrit te kompani të tjera.", methodology:"Metodologjia dhe kufizimet", recentContracts:"Kontratat e fundit të regjistruara", openContract:"Hap kontratën", companyBack:"Kthehu te kompanitë",
   risk:"RREZIKU",indicators:"Treguesit e rrezikut",noInd:"Nuk ka tregues rreziku të regjistruar për këtë kontratë.",
   facts:"Të dhënat e kontratës",value:"Vlera",contractor:"Fituesi",bidders:"Ofertuesit",
    contractNo:"Numri i kontratës",contractDate:"Data e kontratës",dispatchDate:"Data e dërgimit",startDate:"Fillimi",endDate:"Skadimi",
@@ -176,7 +189,7 @@ const T = {
    annex_increase:"Anekse",tailored_specs:"Kushte të përshtatura",negotiated_no_pub:"Pa shpallje"}},
  en:{appName:"PUBLIC DENAR",tagline:"Where the public denar goes",
   demo:"Demo data · contracts are fictional",live:"Live open data from the ESPP (e-nabavki)",
-  liveTag:"LIVE",demoTag:"DEMO",tabs:{feed:"Tenders",rank:"Ranking"},allMunis:"All municipalities",
+  liveTag:"LIVE",demoTag:"DEMO",tabs:{feed:"Tenders",rank:"Ranking",companies:"Companies"},allMunis:"All municipalities", companySearch:"Search company or owner", companiesTitle:"Companies and ownership", companyCount:"companies", contractsCount:"contracts", institutionsCount:"institutions", recordedValue:"Recorded value", ownersTitle:"Beneficial owners according to source", sharedTitle:"Owner-name matches at other companies", noOwners:"The source contains no available beneficial-owner data.", noLinks:"No exact owner-name matches were found at other companies.", methodology:"Methodology and limitations", recentContracts:"Recently recorded contracts", openContract:"Open contract", companyBack:"Back to companies",
   risk:"RISK",indicators:"Risk indicators",noInd:"No risk indicators recorded for this contract.",
   facts:"Contract facts",value:"Value",contractor:"Winner",bidders:"Bidders",
    contractNo:"Contract number",contractDate:"Contract date",dispatchDate:"Dispatch date",startDate:"Agreement start",endDate:"Agreement end",
@@ -228,7 +241,7 @@ const DEMO = [
 ];
 
 /* ============ state ============ */
-let S = {lang:"mk", tab:"feed", open:null, muni:"all", data:DEMO, live:false, copied:false};
+let S = {lang:"mk", tab:"feed", open:null, muni:"all", data:DEMO, live:false, copied:false, companies:[], companyOpen:null, companyQuery:"", companyMethodology:null, companiesLoaded:false, companiesLoading:false};
 
 /* ============ helpers ============ */
 const $ = id => document.getElementById(id);
@@ -268,7 +281,7 @@ function renderShell(){
   b.className="banner "+(S.live?"live":"demo");
   b.innerHTML=`<span class="badge" style="background:${S.live?'var(--green)':'var(--stamp)'}">
     ${S.live?t.liveTag:t.demoTag}</span>${S.live?esc(t.live):"⚠️ "+esc(t.demo)}`;
-  $("tabs").innerHTML=["feed","rank"].map(k=>
+  $("tabs").innerHTML=["feed","rank","companies"].map(k=>
     `<button class="${S.tab===k?'on':''}" onclick="setTab('${k}')">${t.tabs[k]}</button>`).join("");
   $("foot").textContent=S.live?t.live:t.demo;
 }
@@ -342,9 +355,70 @@ function renderRank(){
       <div class="bar"><div style="width:${r.avg}%;background:${rc(r.avg)}"></div></div>
     </div>`).join("")}</div>`;
 }
+function loadCompanies(){
+  if(S.companiesLoaded||S.companiesLoading)return;
+  S.companiesLoading=true;
+  fetch("site/companies.json?t="+Date.now()).then(r=>r.ok?r.json():Promise.reject(new Error("Company data unavailable")))
+    .then(j=>{if(j&&Array.isArray(j.companies)){S.companies=j.companies;S.companyMethodology=j.methodology||{};S.companiesLoaded=true;}else throw new Error("Invalid company index");})
+    .catch(err=>{console.warn("Company intelligence data could not be loaded.",err);S.companyLoadError=true;})
+    .finally(()=>{S.companiesLoading=false;if(S.tab==="companies")renderCompanies();});
+}
+function renderCompanies(){
+  const t=T[S.lang];
+  if(!S.companiesLoaded){$("view").innerHTML=`<div class="panel"><h2 class="serif">${t.companiesTitle}</h2><p class="company-meta">${S.companyLoadError?"Company data could not be loaded. Please refresh and try again.":"Loading company intelligence…"}</p></div>`;loadCompanies();return;}
+  const all=S.companies||[];
+  const selected=all.find(c=>c.id===S.companyOpen);
+  if(selected){
+    const related=selected.shared_owner_links||[];
+    const contracts=selected.contracts||[];
+    const rows=contracts.map(c=>{
+      const idx=S.data.findIndex(x=>x.id===c.id);
+      return `<div class="company-card" ${idx>=0?`onclick="openCompanyContract('${esc(c.id)}')"`:''}>
+        <div class="tid">${esc(c.contract_number||c.id||'')}</div>
+        <h3>${esc(c.institution||'—')}</h3><div class="company-meta">${esc(c.subject||'')} · ${fmt(c.value)} ${t.denars}<br>${esc(c.date||'')}</div>
+        ${idx>=0?`<button class="small-action" onclick="event.stopPropagation();openCompanyContract('${esc(c.id)}')">${t.openContract} →</button>`:''}
+      </div>`;
+    }).join("");
+    const ownerHtml=selected.owners&&selected.owners.length?selected.owners.map(o=>`<span class="owner-chip">${esc(o)}</span>`).join(""):`<p class="company-meta">${t.noOwners}</p>`;
+    const statusHtml=Object.entries(selected.owner_statuses||{}).map(([k,v])=>`<span class="chip">${esc(k)}: ${v}</span>`).join(" ");
+    const linksHtml=related.length?related.map(r=>`<div class="network-link"><div class="company-meta">${esc(selected.name)}</div><div class="node">↕ ${esc(r.owner)}</div><div class="company-meta">↕ ${esc(r.company_name)}</div><button class="small-action" onclick="openCompany('${esc(r.company_id)}')">${t.companiesTitle} →</button></div>`).join(""):`<p class="company-meta">${t.noLinks}</p>`;
+    $("view").innerHTML=`<button class="back" onclick="backCompanies()">${t.companyBack}</button>
+      <div class="panel"><div class="tid">COMPANY PROFILE</div><h2 class="serif" style="font-size:21px;line-height:1.35">${esc(selected.name)}</h2>
+      <div class="company-stats"><div class="company-stat"><b>${fmt(selected.contracts_count)}</b><span>${t.contractsCount}</span></div><div class="company-stat"><b>${fmt(selected.institutions_count)}</b><span>${t.institutionsCount}</span></div><div class="company-stat"><b>${fmt(selected.total_recorded_value)}</b><span>${t.recordedValue} (${t.denars})</span></div></div>
+      <h3 class="sec">${t.ownersTitle}</h3><div style="margin:7px 0 6px">${ownerHtml}</div><div class="company-meta" style="margin-bottom:16px">${statusHtml}</div>
+      <h3 class="sec">${t.sharedTitle}</h3><div style="margin:7px 0 16px">${linksHtml}</div>
+      <h3 class="sec">${t.recentContracts}</h3>${rows||'<p class="company-meta">—</p>'}
+      <div class="method-note"><b>${t.methodology}</b><br>${esc(S.companyMethodology?.company_identity||'')}<br>${esc(S.companyMethodology?.ownership_matching||'')}<br>${esc(S.companyMethodology?.value_metric||'')}</div>
+      </div>`;
+    return;
+  }
+  const q=S.companyQuery.trim().toLocaleLowerCase();
+  const filtered=all.filter(c=>!q||c.name.toLocaleLowerCase().includes(q)||(c.owners||[]).some(o=>o.toLocaleLowerCase().includes(q)));
+  $("view").innerHTML=`<div class="panel"><h2 class="serif" style="font-size:20px;margin-bottom:5px">${t.companiesTitle}</h2>
+    <div class="company-meta" style="margin-bottom:12px">${all.length.toLocaleString()} ${t.companyCount} · ${S.companies.filter(c=>(c.shared_owner_links||[]).length).length} with recorded owner-name links</div>
+    <input class="company-search" type="search" placeholder="${esc(t.companySearch)}" value="${esc(S.companyQuery)}" oninput="searchCompanies(this.value)" style="width:100%;padding:11px;border:1px solid var(--line);border-radius:8px;font:inherit">
+    ${filtered.slice(0,250).map(c=>`<div class="company-card" onclick="openCompany('${esc(c.id)}')"><h3>${esc(c.name)}</h3><div class="company-meta">${fmt(c.contracts_count)} ${t.contractsCount} · ${fmt(c.institutions_count)} ${t.institutionsCount} · ${fmt(c.total_recorded_value)} ${t.denars}</div><div class="chips" style="margin-top:7px"><span class="chip">${(c.owners||[]).length} owner names</span>${(c.shared_owner_links||[]).length?`<span class="chip">${(c.shared_owner_links||[]).length} links</span>`:''}</div></div>`).join("")}
+    ${filtered.length>250?`<div class="company-meta">Showing 250 of ${filtered.length}. Refine your search.</div>`:''}
+    ${filtered.length===0?`<p class="company-meta">No matching companies.</p>`:''}
+    <div class="method-note"><b>${t.methodology}</b><br>${esc(S.companyMethodology?.company_identity||'')}<br>${esc(S.companyMethodology?.ownership_matching||'')}</div>
+    </div>`;
+}
+function searchCompanies(q){
+  S.companyQuery=q;
+  const input=$("view").querySelector(".company-search");
+  const pos=input?input.selectionStart:q.length;
+  renderCompanies();
+  const next=$("view").querySelector(".company-search");
+  if(next){next.focus();try{next.setSelectionRange(pos,pos);}catch(e){}}
+}
+function openCompany(id){S.companyOpen=id;renderCompanies();window.scrollTo(0,0);}
+function backCompanies(){S.companyOpen=null;renderCompanies();window.scrollTo(0,0);}
+function openCompanyContract(id){const i=S.data.findIndex(c=>c.id===id);if(i>=0){S.open=i;S.tab="feed";render();}}
+
 function render(){
   renderShell();
   if(S.tab==="rank") renderRank();
+  else if(S.tab==="companies") renderCompanies();
   else if(S.open!==null) renderCase();
   else renderFeed();
   window.scrollTo(0,0);
@@ -352,7 +426,7 @@ function render(){
 
 /* ============ actions ============ */
 function setLang(l){S.lang=l;render();}
-function setTab(k){S.tab=k;S.open=null;render();}
+function setTab(k){S.tab=k;S.open=null;if(k!=="companies")S.companyOpen=null;render();if(k==="companies")loadCompanies();}
 function setMuni(m){S.muni=m;renderFeed();}
 function openCase(i){S.open=i;S.copied=false;render();}
 function closeCase(){S.open=null;render();}
